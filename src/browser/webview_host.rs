@@ -1,7 +1,7 @@
 use crate::browser::download_manager::ensure_unique_path;
 use crate::browser::events::AppEvent;
 use crate::browser::protocol::{handle_rustplorer_protocol, resolve_about_to_protocol, INJECT_PAGE_JS};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, ThemeMode};
 use crate::core::adblock::AdBlocker;
 use crate::core::shortcuts::ShortcutMap;
 use crate::core::tabs::{GroupId, TabId};
@@ -231,6 +231,15 @@ pub fn build_chrome_webview(
     };
 
     let ctx = ctx_pool.context_for_group(None, false);
+    let is_light = {
+        let cfg = config.read().unwrap_or_else(|e| e.into_inner());
+        cfg.appearance.theme == ThemeMode::Light
+    };
+    let bg = if is_light {
+        (247, 248, 250, 255)
+    } else {
+        (20, 20, 27, 255)
+    };
     let builder = prepare_chrome_builder(
         ctx,
         window_id,
@@ -239,7 +248,8 @@ pub fn build_chrome_webview(
         &config,
         &user_chrome_css,
         proxy.clone(),
-    );
+    )
+    .with_background_color(bg);
 
     let wv = build_child_platform(builder, window)?;
     set_webview_low_memory(&wv, true);
@@ -266,6 +276,8 @@ pub fn build_popup_webview(
     } else {
         (26, 26, 33, 255)
     };
+    let popup_id = popup_window.id();
+    let proxy_load = proxy.clone();
     let mut builder = prepare_chrome_builder(
         ctx,
         parent_window_id,
@@ -275,7 +287,15 @@ pub fn build_popup_webview(
         user_chrome_css,
         proxy,
     )
-    .with_background_color(bg);
+    .with_background_color(bg)
+    .with_on_page_load_handler(move |event, _url| {
+        if matches!(event, wry::PageLoadEvent::Finished) {
+            let _ = proxy_load.send_event(AppEvent::PopupReady {
+                window_id: parent_window_id,
+                popup_window_id: popup_id,
+            });
+        }
+    });
     if let Some(script) = init_script {
         builder = builder.with_initialization_script(&script);
     }
@@ -305,6 +325,15 @@ pub fn build_tab_webview(
     proxy: EventLoopProxy<AppEvent>,
 ) -> Result<WebView> {
     let resolved_url = resolve_about_to_protocol(initial_url);
+    let is_light = {
+        let cfg = config.read().unwrap_or_else(|e| e.into_inner());
+        cfg.appearance.theme == ThemeMode::Light
+    };
+    let tab_bg = if is_light {
+        (247, 248, 250, 255)
+    } else {
+        (20, 20, 27, 255)
+    };
     #[cfg(target_os = "windows")]
     let browser_args = {
         let cfg = config.read().unwrap_or_else(|e| e.into_inner());
@@ -343,6 +372,7 @@ pub fn build_tab_webview(
     let mut builder = WebViewBuilder::with_web_context(ctx)
         .with_bounds(bounds)
         .with_visible(visible)
+        .with_background_color(tab_bg)
         .with_url(&resolved_url)
         .with_devtools(true)
         .with_clipboard(true)
@@ -680,7 +710,36 @@ fn build_init_script(
     let enabled = policy.adblock_enabled;
 
     format!(
-        "window.__RP_TAB_ID = {tab_json};\n\
+        "(() => {{\n\
+           if (!window.__rpAccelGuard) {{\n\
+             window.__rpAccelGuard = true;\n\
+             let ctrlDown = false, altLeftDown = false, lastCtrlLeftAltAt = 0, lastNormalKeyAt = 0;\n\
+             window.addEventListener('keydown', (e) => {{\n\
+               if (e.code === 'ControlLeft' || e.code === 'ControlRight' || e.key === 'Control') ctrlDown = true;\n\
+               if (e.code === 'AltRight' || e.getModifierState?.('AltGraph')) {{ altLeftDown = false; }}\n\
+               else if (e.code === 'AltLeft' || e.key === 'Alt') {{ altLeftDown = true; }}\n\
+               else if (!['Control','Shift','Meta','AltGraph'].includes(e.key)) {{ lastNormalKeyAt = performance.now(); }}\n\
+               if ((ctrlDown && altLeftDown) || (e.ctrlKey && e.altKey && e.code !== 'AltRight' && !e.getModifierState?.('AltGraph'))) {{\n\
+                 lastCtrlLeftAltAt = performance.now();\n\
+               }}\n\
+             }}, true);\n\
+             window.addEventListener('keyup', (e) => {{\n\
+               if (ctrlDown && altLeftDown) lastCtrlLeftAltAt = performance.now();\n\
+               if (e.code === 'ControlLeft' || e.code === 'ControlRight' || e.key === 'Control') ctrlDown = false;\n\
+               if (e.code === 'AltLeft' || e.key === 'Alt') altLeftDown = false;\n\
+             }}, true);\n\
+             window.addEventListener('blur', () => {{ ctrlDown = false; altLeftDown = false; }}, true);\n\
+             const suppressChar = (e) => {{\n\
+               const now = performance.now();\n\
+               if (((ctrlDown && altLeftDown) || (now - lastCtrlLeftAltAt < 140)) && (now - lastNormalKeyAt > 60)) {{\n\
+                 e.preventDefault();\n\
+               }}\n\
+             }};\n\
+             document.addEventListener('beforeinput', suppressChar, true);\n\
+             document.addEventListener('keypress', suppressChar, true);\n\
+           }}\n\
+         }})();\n\
+         window.__RP_TAB_ID = {tab_json};\n\
          window.__RP_TAB_MUTED = {is_muted};\n\
          window.__RP_ADBLOCK_ENABLED = {enabled};\n\
          window.__RP_ADBLOCK_DOMAINS = {domains_json};\n\

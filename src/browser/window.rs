@@ -963,6 +963,30 @@ impl BrowserWindow {
         self.push_host_event(None, &HostEvent::StateSync { state: snap });
     }
 
+    pub fn show_menu_popup(&mut self, popup_window_id: WindowId) {
+        if let Some((ref popup_win, ref wv)) = self.menu_popup {
+            if popup_win.id() == popup_window_id {
+                popup_win.set_visible(true);
+                popup_win.set_focus();
+                let _ = wv.focus();
+                self.menu_popup_opened_at = Some(std::time::Instant::now());
+                self.menu_popup_closed_by_blur_at = None;
+            }
+        }
+    }
+
+    pub fn sync_webview_theme_backgrounds(&self, theme: ThemeMode) {
+        let bg = if theme == ThemeMode::Light {
+            (247, 248, 250, 255)
+        } else {
+            (20, 20, 27, 255)
+        };
+        let _ = self.chrome_webview.set_background_color(bg);
+        for wv in self.tab_webviews.values() {
+            let _ = wv.set_background_color(bg);
+        }
+    }
+
     pub fn close_menu_popup(&mut self) {
         if let Some((w, _)) = self.menu_popup.take() {
             w.set_visible(false);
@@ -1155,9 +1179,7 @@ impl BrowserWindow {
             proxy,
         ) {
             Ok(wv) => {
-                popup_win.set_visible(true);
-                popup_win.set_focus();
-                let _ = wv.focus();
+                // Keep popup hidden until PopupReady fires on PageLoadEvent::Finished to prevent black flash
                 self.menu_popup = Some((popup_win, wv));
                 self.menu_popup_opened_at = Some(std::time::Instant::now());
                 self.menu_popup_closed_by_blur_at = None;

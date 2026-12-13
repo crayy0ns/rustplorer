@@ -92,4 +92,8 @@ pub enum AppEvent {
     DismissOverlays {
         window_id: WindowId,
     },
+    PopupReady {
+        window_id: WindowId,
+        popup_window_id: WindowId,
+    },
 }
