@@ -20,7 +20,7 @@
       background: var(--gc-bg);
       min-height: 100vh;
     }
-    body.theme-light {
+    :root.theme-light, body.theme-light {
       --gc-bg: radial-gradient(circle at top right, #f3e8ff 0%, #f5f5f8 55%, #ececf2 100%);
       --gc-banner-bg: rgba(147, 51, 234, 0.08);
       --gc-banner-border: rgba(147, 51, 234, 0.26);
@@ -31,7 +31,7 @@
       --gc-err-fg: #dc2626;
     }
     @media (prefers-color-scheme: light) {
-      body.theme-system {
+      :root.theme-system, body.theme-system {
         --gc-bg: radial-gradient(circle at top right, #f3e8ff 0%, #f5f5f8 55%, #ececf2 100%);
         --gc-banner-bg: rgba(147, 51, 234, 0.08);
         --gc-banner-border: rgba(147, 51, 234, 0.26);
@@ -208,9 +208,15 @@
 
     function applyThemeMode(mode) {
       const m = (mode || getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode") || "dark").trim().replace(/['"]/g, "");
+      document.documentElement.classList.remove("theme-light", "theme-system");
       document.body.classList.remove("theme-light", "theme-system");
-      if (m === "light") document.body.classList.add("theme-light");
-      else if (m === "system") document.body.classList.add("theme-system");
+      if (m === "light") {
+        document.documentElement.classList.add("theme-light");
+        document.body.classList.add("theme-light");
+      } else if (m === "system") {
+        document.documentElement.classList.add("theme-system");
+        document.body.classList.add("theme-system");
+      }
     }
     applyThemeMode();
 
