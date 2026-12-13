@@ -18,10 +18,20 @@
   let initialRenderDone = false;
   let lastActiveTabId = null;
   let lastTabRenderSig = "";
+  let lastBookmarksSig = "";
+  let lastMaximizedState = null;
+  let lastReloadLoading = null;
+  let lastSecMode = "";
+  let lastStarred = null;
+  let lastPanicSig = "";
   let notesData = [];
   let activeNoteId = null;
+  let pendingSaveNoteTitle = null;
   let paletteItems = [];
   let paletteSelected = 0;
+  let tabSearchItems = [];
+  let tabSearchSelected = 0;
+  let lastFocusedBeforeModal = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -91,12 +101,21 @@
       document.documentElement.style.setProperty("--rp-accent", state.accent_color);
     }
 
-    document.querySelectorAll(".max-icon").forEach((svg) => {
-      svg.innerHTML = state.is_maximized ? SVG.winRestore : SVG.winMax;
-    });
-    document.querySelectorAll(".win-max").forEach((btn) => {
-      btn.title = state.is_maximized ? "Restore" : "Maximize";
-    });
+    if (state.is_fullscreen && findBarOpen) {
+      findBarOpen = false;
+      $("find-bar").classList.add("hidden");
+      document.body.classList.remove("has-find-bar");
+    }
+
+    if (lastMaximizedState !== !!state.is_maximized) {
+      lastMaximizedState = !!state.is_maximized;
+      document.querySelectorAll(".max-icon").forEach((svg) => {
+        svg.innerHTML = state.is_maximized ? SVG.winRestore : SVG.winMax;
+      });
+      document.querySelectorAll(".win-max").forEach((btn) => {
+        btn.title = state.is_maximized ? "Restore" : "Maximize";
+      });
+    }
 
     $("private-pill").classList.toggle("hidden", !state.is_private);
     const goonEnabled = state.goon_corner_enabled !== false;
@@ -105,12 +124,15 @@
     $("btn-goon-corner-horiz").classList.toggle("hidden", !goonEnabled);
     $("btn-goon-corner-horiz").classList.toggle("active", !!isGoonActive);
     $("btn-goon-corner-vert").classList.toggle("hidden", !goonEnabled);
+    $("btn-goon-corner-vert").classList.toggle("active", !!isGoonActive);
+    $("btn-layout-toggle").classList.toggle("active", isVert);
 
     $("tab-bar-horizontal").classList.toggle("hidden", isVert);
     $("tab-sidebar-vertical").classList.toggle("hidden", !isVert);
     $("vert-window-controls").classList.toggle("hidden", !isVert);
     $("vert-drag-spacer").classList.toggle("hidden", !isVert);
-    $("tab-sidebar-vertical").style.width = `${state.sidebar_width || 240}px`;
+    const clampedSidebarW = Math.max(160, Math.min(state.sidebar_width || 240, Math.floor(window.innerWidth * 0.45)));
+    $("tab-sidebar-vertical").style.width = `${clampedSidebarW}px`;
     $("bookmarks-bar").classList.toggle("hidden", !state.show_bookmarks_bar);
 
     // Compact Mode & Notes Panel & Split View State
@@ -143,30 +165,52 @@
     );
   }
 
+  function getLayoutMetrics() {
+    if (!state) return null;
+    if (state.is_fullscreen) {
+      return {
+        leftX: 0,
+        topY: 0,
+        bottomPad: 0,
+        contentW: Math.max(120, window.innerWidth),
+      };
+    }
+    const isVert = state.tab_layout === "vertical";
+    const compactHidden = !!state.compact_mode && !state.compact_reveal;
+    const framePad = state.is_maximized ? 0 : 4;
+    const sidebarW = Math.max(160, Math.min(state.sidebar_width || 240, Math.floor(window.innerWidth * 0.45)));
+    const leftX = compactHidden ? framePad : (isVert ? sidebarW : framePad);
+    const bookmarksH = state.show_bookmarks_bar ? 30 : 0;
+    const findH = findBarOpen ? 42 : 0;
+    const baseTopY = compactHidden ? 6 : (isVert ? 44 : 86) + bookmarksH;
+    const topY = Math.min(window.innerHeight - 40, baseTopY + findH + dropdownHeight);
+    const notesW = state.notes_panel_open ? 320 : 0;
+    const rightReserve = Math.max(notesW, rightOverlayWidth);
+    const contentW = Math.max(120, window.innerWidth - leftX - framePad - rightReserve);
+    return { leftX, topY, bottomPad: framePad, contentW };
+  }
+
   function updateSplitDivider() {
     const div = $("split-divider");
     if (!state || !state.split_tab_id || state.split_tab_id === state.active_tab_id) {
       div.classList.add("hidden");
       return;
     }
-    const isVert = state.tab_layout === "vertical";
-    const compactHidden = !!state.compact_mode && !state.compact_reveal;
-    const framePad = state.is_maximized ? 0 : 4;
-    const leftX = compactHidden ? framePad : (isVert ? (state.sidebar_width || 240) : framePad);
-    const topY = compactHidden
-      ? 6
-      : (isVert ? 44 : 86) + (state.show_bookmarks_bar ? 30 : 0) + (findBarOpen ? 42 : 0);
-    const notesW = state.notes_panel_open ? 320 : 0;
-    const contentW = Math.max(120, window.innerWidth - leftX - framePad - notesW);
+    const m = getLayoutMetrics();
+    if (!m) return;
     const ratio = Math.max(0.25, Math.min(0.75, state.split_ratio || 0.5));
-    const x = leftX + Math.round((contentW - 6) * ratio);
+    const usableW = Math.max(120, m.contentW - 6);
+    const x = m.leftX + Math.round(usableW * ratio);
     div.style.left = `${x}px`;
-    div.style.top = `${topY}px`;
-    div.style.bottom = `${framePad}px`;
+    div.style.top = `${m.topY}px`;
+    div.style.bottom = `${m.bottomPad}px`;
     div.classList.remove("hidden");
   }
 
   function renderPanicOverlay(active, title, mode) {
+    const sig = `${active ? 1 : 0}|${title}|${mode}`;
+    if (sig === lastPanicSig) return;
+    lastPanicSig = sig;
     const ov = $("panic-overlay");
     ov.classList.toggle("hidden", !active);
     if (!active) return;
@@ -189,6 +233,9 @@
     if (tab.is_pinned) el.classList.add("pinned");
     if (tab.is_sleeping) el.classList.add("sleeping");
     el.draggable = true;
+    el.tabIndex = 0;
+    el.setAttribute("role", "tab");
+    el.setAttribute("aria-selected", tab.id === state.active_tab_id ? "true" : "false");
     el.dataset.tabId = tab.id;
     el.dataset.tabIndex = String(idx);
     el.title = tab.title || tab.url;
@@ -272,6 +319,13 @@
     }
 
     el.addEventListener("click", () => send({ cmd: "select_tab", tab_id: tab.id }));
+    el.addEventListener("keydown", (e) => {
+      if (e.target !== el) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        send({ cmd: "select_tab", tab_id: tab.id });
+      }
+    });
     el.addEventListener("mousedown", (e) => {
       if (e.button === 1) e.preventDefault();
     });
@@ -295,7 +349,11 @@
       e.preventDefault();
       el.classList.add("drag-over");
     });
-    el.addEventListener("dragleave", () => el.classList.remove("drag-over"));
+    el.addEventListener("dragleave", (e) => {
+      if (!e.relatedTarget || !el.contains(e.relatedTarget)) {
+        el.classList.remove("drag-over");
+      }
+    });
     el.addEventListener("drop", (e) => {
       e.preventDefault();
       el.classList.remove("drag-over");
@@ -303,6 +361,10 @@
         send({ cmd: "reorder_tab", tab_id: dragTabId, to_index: idx });
       }
       dragTabId = null;
+    });
+    el.addEventListener("dragend", () => {
+      dragTabId = null;
+      document.querySelectorAll(".tab-item.drag-over").forEach((n) => n.classList.remove("drag-over"));
     });
 
     return el;
@@ -401,8 +463,14 @@
   function updateTabOverflowButtons() {
     const c = $("tabs-scroll-container");
     const overflow = c.scrollWidth > c.clientWidth + 4;
-    $("tab-scroll-left").classList.toggle("hidden", !overflow);
-    $("tab-scroll-right").classList.toggle("hidden", !overflow);
+    const leftBtn = $("tab-scroll-left");
+    const rightBtn = $("tab-scroll-right");
+    leftBtn.classList.toggle("hidden", !overflow);
+    rightBtn.classList.toggle("hidden", !overflow);
+    if (overflow) {
+      leftBtn.disabled = c.scrollLeft <= 1;
+      rightBtn.disabled = c.scrollLeft + c.clientWidth >= c.scrollWidth - 1;
+    }
   }
 
   function renderToolbar() {
@@ -411,9 +479,12 @@
 
     $("btn-back").disabled = !tab.can_go_back;
     $("btn-forward").disabled = !tab.can_go_forward;
-    const loading = tab.is_loading && !tab.is_sleeping;
-    $("btn-reload").innerHTML = loading ? SVG.stop : SVG.reload;
-    $("btn-reload").title = loading ? "Stop (Esc)" : "Reload (Ctrl+R)";
+    const loading = !!(tab.is_loading && !tab.is_sleeping);
+    if (lastReloadLoading !== loading) {
+      lastReloadLoading = loading;
+      $("btn-reload").innerHTML = loading ? SVG.stop : SVG.reload;
+      $("btn-reload").title = loading ? "Stop (Esc)" : "Reload (Ctrl+R)";
+    }
     const pbar = $("page-progress-bar");
     if (pbar) {
       if (loading) {
@@ -431,18 +502,28 @@
     }
 
     const secBtn = $("btn-security");
-    secBtn.classList.remove("secure", "insecure");
-    if (tab.url.startsWith("about:") || tab.url.startsWith("rustplorer://")) {
-      secBtn.innerHTML = SVG.compass;
-    } else if (tab.mixed_content) {
-      secBtn.innerHTML = SVG.warn;
-      secBtn.classList.add("insecure");
-    } else if (tab.is_https) {
-      secBtn.innerHTML = SVG.lock;
-      secBtn.classList.add("secure");
-    } else {
-      secBtn.innerHTML = SVG.unlock;
-      secBtn.classList.add("insecure");
+    const secMode = (tab.url.startsWith("about:") || tab.url.startsWith("rustplorer://"))
+      ? "about"
+      : tab.mixed_content
+        ? "mixed"
+        : tab.is_https
+          ? "https"
+          : "http";
+    if (lastSecMode !== secMode) {
+      lastSecMode = secMode;
+      secBtn.classList.remove("secure", "insecure");
+      if (secMode === "about") {
+        secBtn.innerHTML = SVG.compass;
+      } else if (secMode === "mixed") {
+        secBtn.innerHTML = SVG.warn;
+        secBtn.classList.add("insecure");
+      } else if (secMode === "https") {
+        secBtn.innerHTML = SVG.lock;
+        secBtn.classList.add("secure");
+      } else {
+        secBtn.innerHTML = SVG.unlock;
+        secBtn.classList.add("insecure");
+      }
     }
 
     const zoomPct = Math.round((tab.zoom_level || 1) * 100);
@@ -454,8 +535,18 @@
     $("btn-force-dark").classList.toggle("active", !!state.active_force_dark);
     $("btn-notes").classList.toggle("active", !!state.notes_panel_open);
     const starBtn = $("btn-bookmark-star");
-    starBtn.innerHTML = state.active_is_bookmarked ? SVG.starFilled : SVG.starOutline;
-    starBtn.classList.toggle("starred", !!state.active_is_bookmarked);
+    const isStarred = !!state.active_is_bookmarked;
+    if (lastStarred !== isStarred) {
+      const transitionedToStarred = lastStarred === false && isStarred;
+      lastStarred = isStarred;
+      starBtn.innerHTML = isStarred ? SVG.starFilled : SVG.starOutline;
+      starBtn.classList.toggle("starred", isStarred);
+      if (transitionedToStarred) {
+        starBtn.classList.remove("star-pop");
+        void starBtn.offsetWidth;
+        starBtn.classList.add("star-pop");
+      }
+    }
 
     const sc = $("shield-count");
     sc.textContent = String(tab.blocked_count || 0);
@@ -473,26 +564,49 @@
     dlBadge.textContent = String(state.active_downloads_count || 0);
     dlBadge.classList.toggle("hidden", !state.active_downloads_count);
 
-    // Bookmarks Toolbar
-    const bmBar = $("bookmarks-bar");
-    bmBar.innerHTML = "";
-    (state.toolbar_bookmarks || []).forEach((bm) => {
-      const btn = document.createElement("button");
-      btn.className = "bm-bar-item";
-      btn.textContent = bm.title || bm.url;
-      btn.title = bm.url;
-      btn.addEventListener("click", () => send({ cmd: "navigate", url: bm.url }));
-      btn.addEventListener("mousedown", (e) => {
-        if (e.button === 1) e.preventDefault();
+    // Bookmarks Toolbar (only rebuild when items change)
+    const bmSig = JSON.stringify(state.toolbar_bookmarks || []);
+    if (bmSig !== lastBookmarksSig) {
+      lastBookmarksSig = bmSig;
+      const bmBar = $("bookmarks-bar");
+      bmBar.innerHTML = "";
+      (state.toolbar_bookmarks || []).forEach((bm) => {
+        const btn = document.createElement("button");
+        btn.className = "bm-bar-item";
+        btn.textContent = bm.title || bm.url;
+        btn.title = bm.url;
+        btn.addEventListener("click", () => send({ cmd: "navigate", url: bm.url }));
+        btn.addEventListener("mousedown", (e) => {
+          if (e.button === 1) e.preventDefault();
+        });
+        btn.addEventListener("auxclick", (e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            send({ cmd: "new_tab", url: bm.url, group_id: null, active: !!e.shiftKey });
+          }
+        });
+        bmBar.appendChild(btn);
       });
-      btn.addEventListener("auxclick", (e) => {
-        if (e.button === 1) {
-          e.preventDefault();
-          send({ cmd: "new_tab", url: bm.url, group_id: null, active: !!e.shiftKey });
-        }
-      });
-      bmBar.appendChild(btn);
-    });
+    }
+  }
+
+  function positionOmniboxDropdown() {
+    const dd = $("omnibox-dropdown");
+    if (dd.classList.contains("hidden")) return;
+    const box = $("omnibox-wrap").getBoundingClientRect();
+    dd.style.left = `${Math.max(8, Math.round(box.left))}px`;
+    dd.style.width = `${Math.max(220, Math.round(box.width))}px`;
+    dd.style.right = "auto";
+    dd.style.top = `${Math.round(box.bottom + 4)}px`;
+    const rect = dd.getBoundingClientRect();
+    const isVert = state?.tab_layout === "vertical";
+    const compactHidden = !!state?.compact_mode && !state?.compact_reveal;
+    const baseTop = compactHidden ? 6 : (isVert ? 44 : 86) + (state?.show_bookmarks_bar ? 30 : 0) + (findBarOpen ? 42 : 0);
+    const needed = Math.max(0, Math.min(390, Math.ceil(rect.bottom + 8 - baseTop)));
+    if (dropdownHeight !== needed) {
+      dropdownHeight = needed;
+      syncOverlay();
+    }
   }
 
   function renderAutocomplete() {
@@ -535,13 +649,9 @@
       dd.appendChild(row);
     });
     dd.classList.remove("hidden");
-
-    const rect = dd.getBoundingClientRect();
-    const needed = Math.min(370, Math.ceil(rect.height + 12));
-    if (dropdownHeight !== needed) {
-      dropdownHeight = needed;
-      syncOverlay();
-    }
+    const selRow = dd.querySelector(".ac-row.selected");
+    if (selRow) selRow.scrollIntoView({ block: "nearest" });
+    positionOmniboxDropdown();
   }
 
   function pickAutocomplete(item) {
@@ -593,18 +703,29 @@
     $("history-popup").classList.add("hidden");
     $("workspace-menu").classList.add("hidden");
     rightOverlayWidth = 0;
+    if (!modalOpen && document.activeElement instanceof HTMLElement) {
+      lastFocusedBeforeModal = document.activeElement;
+    }
     document.querySelectorAll(".modal-card").forEach((c) => c.classList.add("hidden"));
-    $(cardId).classList.remove("hidden");
+    const card = $(cardId);
+    card.classList.remove("hidden");
     $("modal-backdrop").classList.remove("hidden");
     modalOpen = true;
     syncOverlay();
+    const autoTarget = card.querySelector("input, select, button.primary, .modal-close");
+    if (autoTarget) autoTarget.focus();
   }
 
   function closeModals() {
+    if (!modalOpen && $("modal-backdrop").classList.contains("hidden")) return;
     $("modal-backdrop").classList.add("hidden");
     document.querySelectorAll(".modal-card").forEach((c) => c.classList.add("hidden"));
     modalOpen = false;
     syncOverlay();
+    if (lastFocusedBeforeModal && document.contains(lastFocusedBeforeModal)) {
+      lastFocusedBeforeModal.focus();
+    }
+    lastFocusedBeforeModal = null;
   }
 
   function openRamModal() {
@@ -719,10 +840,18 @@
   function openBookmarkModal() {
     const tab = activeTab();
     if (!tab) return;
-    $("bm-title").value = tab.title || tab.url;
-    $("bm-tags").value = "";
+    const isBm = !!state?.active_is_bookmarked;
+    const existing = (state?.toolbar_bookmarks || []).find((b) => b.url === tab.url);
+    $("bm-modal-title").textContent = isBm ? "Edit Bookmark" : "Add Bookmark";
+    $("bm-title").value = existing?.title || tab.title || tab.url;
+    if (existing?.folder && Array.from($("bm-folder").options).some((o) => o.value === existing.folder)) {
+      $("bm-folder").value = existing.folder;
+    }
+    $("bm-tags").value = existing?.tags || "";
+    $("bm-remove").classList.toggle("hidden", !isBm);
     openModal("modal-bookmark");
     $("bm-title").focus();
+    $("bm-title").select();
   }
 
   function openShieldModal() {
@@ -748,6 +877,7 @@
   }
 
   function openTabSearchModal() {
+    tabSearchSelected = 0;
     openModal("modal-tab-search");
     const input = $("tab-search-input");
     input.value = "";
@@ -854,6 +984,8 @@
       });
       list.appendChild(row);
     });
+    const selRow = list.querySelector(".ac-row.selected");
+    if (selRow) selRow.scrollIntoView({ block: "nearest" });
   }
 
   function openCommandPalette() {
@@ -868,19 +1000,31 @@
   function renderNotesList() {
     const list = $("notes-list");
     list.innerHTML = "";
+    if (notesData.length === 0) {
+      list.innerHTML = `<div class="notes-empty">No notes yet. Click + or Clip URL to create one.</div>`;
+      return;
+    }
     notesData.forEach((n) => {
       const el = document.createElement("div");
       el.className = "note-item" + (n.id === activeNoteId ? " active" : "");
+      el.tabIndex = 0;
       el.innerHTML = `
         <div class="note-item-title">${escapeHtml(n.title)}</div>
         <div class="note-item-preview">${escapeHtml((n.content || n.source_url || "").replace(/\s+/g, " ").slice(0, 60))}</div>
       `;
-      el.addEventListener("click", () => {
+      const openNote = () => {
         activeNoteId = n.id;
         $("note-title").value = n.title;
         $("note-content").value = n.content;
         $("btn-note-delete").classList.remove("hidden");
         renderNotesList();
+      };
+      el.addEventListener("click", openNote);
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openNote();
+        }
       });
       list.appendChild(el);
     });
@@ -890,29 +1034,31 @@
     const list = $("tab-search-list");
     list.innerHTML = "";
     const needle = q.trim().toLowerCase();
-    (state?.tabs || [])
-      .filter(
-        (t) =>
-          !needle ||
-          (t.title || "").toLowerCase().includes(needle) ||
-          (t.url || "").toLowerCase().includes(needle)
-      )
-      .forEach((t) => {
-        const row = document.createElement("div");
-        row.className = "ac-row";
-        row.innerHTML = `
-          <span class="ac-kind open_tab">${t.is_sleeping ? "Sleep" : "Open"}</span>
-          <div class="ac-text">
-            <div class="ac-title">${escapeHtml(t.title || t.url)}</div>
-            <div class="ac-sub">${escapeHtml(t.url)}</div>
-          </div>
-        `;
-        row.addEventListener("click", () => {
-          closeModals();
-          send({ cmd: "select_tab", tab_id: t.id });
-        });
-        list.appendChild(row);
+    tabSearchItems = (state?.tabs || []).filter(
+      (t) =>
+        !needle ||
+        (t.title || "").toLowerCase().includes(needle) ||
+        (t.url || "").toLowerCase().includes(needle)
+    );
+    if (tabSearchSelected >= tabSearchItems.length) tabSearchSelected = 0;
+    tabSearchItems.forEach((t, i) => {
+      const row = document.createElement("div");
+      row.className = "ac-row" + (i === tabSearchSelected ? " selected" : "");
+      row.innerHTML = `
+        <span class="ac-kind open_tab">${t.is_sleeping ? "Sleep" : "Open"}</span>
+        <div class="ac-text">
+          <div class="ac-title">${escapeHtml(t.title || t.url)}</div>
+          <div class="ac-sub">${escapeHtml(t.url)}</div>
+        </div>
+      `;
+      row.addEventListener("click", () => {
+        closeModals();
+        send({ cmd: "select_tab", tab_id: t.id });
       });
+      list.appendChild(row);
+    });
+    const selRow = list.querySelector(".ac-row.selected");
+    if (selRow) selRow.scrollIntoView({ block: "nearest" });
   }
 
   function openGroupsModal() {
@@ -930,6 +1076,8 @@
   function openFindBar() {
     findBarOpen = true;
     $("find-bar").classList.remove("hidden");
+    document.body.classList.add("has-find-bar");
+    updateSplitDivider();
     syncOverlay();
     $("find-input").focus();
     $("find-input").select();
@@ -938,6 +1086,8 @@
   function closeFindBar() {
     findBarOpen = false;
     $("find-bar").classList.add("hidden");
+    document.body.classList.remove("has-find-bar");
+    updateSplitDivider();
     send({ cmd: "close_find_bar" });
   }
 
@@ -1037,6 +1187,7 @@
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(updateTabOverflowButtons).observe(tabsScroll);
   }
+  tabsScroll.addEventListener("scroll", updateTabOverflowButtons);
   $("tab-scroll-left").addEventListener("click", () => {
     tabsScroll.scrollBy({ left: -200, behavior: "smooth" });
   });
@@ -1152,8 +1303,12 @@
   };
   $("tab-bar-horizontal").addEventListener("mouseleave", armCompactHide);
   $("nav-toolbar").addEventListener("mouseleave", armCompactHide);
+  $("bookmarks-bar").addEventListener("mouseleave", armCompactHide);
+  $("tab-sidebar-vertical").addEventListener("mouseleave", armCompactHide);
   $("tab-bar-horizontal").addEventListener("mouseenter", () => clearTimeout(compactHideTimer));
   $("nav-toolbar").addEventListener("mouseenter", () => clearTimeout(compactHideTimer));
+  $("bookmarks-bar").addEventListener("mouseenter", () => clearTimeout(compactHideTimer));
+  $("tab-sidebar-vertical").addEventListener("mouseenter", () => clearTimeout(compactHideTimer));
 
   // Quick Notes panel wiring
   $("btn-note-close").addEventListener("click", () => send({ cmd: "toggle_notes_panel" }));
@@ -1172,15 +1327,30 @@
     const prev = $("note-content").value;
     $("note-content").value = (prev ? prev + "\n" : "") + t.url;
   });
-  $("btn-note-save").addEventListener("click", () => {
+  const saveCurrentNote = () => {
     const t = activeTab();
+    const title = $("note-title").value.trim() || "Quick Note";
+    if (activeNoteId == null) pendingSaveNoteTitle = title;
     send({
       cmd: "upsert_note",
       id: activeNoteId,
-      title: $("note-title").value,
+      title,
       content: $("note-content").value,
       source_url: t ? t.url : "",
     });
+  };
+  $("btn-note-save").addEventListener("click", saveCurrentNote);
+  $("note-title").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      saveCurrentNote();
+    }
+  });
+  $("note-content").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      saveCurrentNote();
+    }
   });
   $("btn-note-delete").addEventListener("click", () => {
     if (activeNoteId == null) return;
@@ -1268,7 +1438,26 @@
     if (e.target === $("modal-backdrop")) closeModals();
   });
 
-  $("tab-search-input").addEventListener("input", (e) => renderTabSearchList(e.target.value));
+  $("tab-search-input").addEventListener("input", (e) => {
+    tabSearchSelected = 0;
+    renderTabSearchList(e.target.value);
+  });
+  $("tab-search-input").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" && tabSearchItems.length > 0) {
+      e.preventDefault();
+      tabSearchSelected = (tabSearchSelected + 1) % tabSearchItems.length;
+      renderTabSearchList($("tab-search-input").value);
+    } else if (e.key === "ArrowUp" && tabSearchItems.length > 0) {
+      e.preventDefault();
+      tabSearchSelected = (tabSearchSelected - 1 + tabSearchItems.length) % tabSearchItems.length;
+      renderTabSearchList($("tab-search-input").value);
+    } else if (e.key === "Enter" && tabSearchItems[tabSearchSelected]) {
+      e.preventDefault();
+      const targetTab = tabSearchItems[tabSearchSelected];
+      closeModals();
+      send({ cmd: "select_tab", tab_id: targetTab.id });
+    }
+  });
 
   $("btn-free-ram-now").addEventListener("click", () => {
     send({ cmd: "free_ram_now" });
@@ -1285,7 +1474,7 @@
     send({ cmd: "set_lazy_background_tabs", enabled: !!e.target.checked });
   });
 
-  $("bm-save").addEventListener("click", () => {
+  const saveBookmarkForm = () => {
     const tab = activeTab();
     if (!tab) return;
     send({
@@ -1296,6 +1485,15 @@
       tags: $("bm-tags").value,
     });
     closeModals();
+  };
+  $("bm-save").addEventListener("click", saveBookmarkForm);
+  [$("bm-title"), $("bm-tags")].forEach((inp) => {
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveBookmarkForm();
+      }
+    });
   });
   $("bm-remove").addEventListener("click", () => {
     const tab = activeTab();
@@ -1324,13 +1522,21 @@
     closeModals();
   });
 
-  $("btn-add-group").addEventListener("click", () => {
+  const addGroupFromForm = () => {
     const name = $("new-group-name").value.trim();
     if (!name) return;
-    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    const id = slug || `group_${Date.now()}`;
     send({ cmd: "upsert_group", id, name, color: $("new-group-color").value });
     $("new-group-name").value = "";
     closeModals();
+  };
+  $("btn-add-group").addEventListener("click", addGroupFromForm);
+  $("new-group-name").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addGroupFromForm();
+    }
   });
 
   // Find Bar wiring
@@ -1373,35 +1579,30 @@
   });
   window.addEventListener("mousemove", (e) => {
     if (resizingSidebar) {
-      const w = Math.max(160, Math.min(440, e.clientX));
+      const maxW = Math.max(160, Math.min(440, Math.floor(window.innerWidth * 0.45)));
+      const w = Math.max(160, Math.min(maxW, e.clientX));
       $("tab-sidebar-vertical").style.width = `${w}px`;
-    } else if (resizingSplit && state) {
-      const isVert = state.tab_layout === "vertical";
-      const compactHidden = !!state.compact_mode && !state.compact_reveal;
-      const framePad = state.is_maximized ? 0 : 4;
-      const leftX = compactHidden ? framePad : (isVert ? (state.sidebar_width || 240) : framePad);
-      const notesW = state.notes_panel_open ? 320 : 0;
-      const contentW = Math.max(120, window.innerWidth - leftX - framePad - notesW);
-      const ratio = Math.max(0.25, Math.min(0.75, (e.clientX - leftX) / contentW));
-      $("split-divider").style.left = `${leftX + Math.round((contentW - 6) * ratio)}px`;
+    } else if (resizingSplit) {
+      const m = getLayoutMetrics();
+      if (!m) return;
+      const ratio = Math.max(0.25, Math.min(0.75, (e.clientX - m.leftX) / m.contentW));
+      const usableW = Math.max(120, m.contentW - 6);
+      $("split-divider").style.left = `${m.leftX + Math.round(usableW * ratio)}px`;
     }
   });
   window.addEventListener("mouseup", (e) => {
     if (resizingSidebar) {
       resizingSidebar = false;
-      const w = Math.max(160, Math.min(440, e.clientX));
+      const maxW = Math.max(160, Math.min(440, Math.floor(window.innerWidth * 0.45)));
+      const w = Math.max(160, Math.min(maxW, e.clientX));
       send({ cmd: "set_sidebar_width", width: Math.round(w) });
     }
-    if (resizingSplit && state) {
+    if (resizingSplit) {
       resizingSplit = false;
       $("split-divider").classList.remove("dragging");
-      const isVert = state.tab_layout === "vertical";
-      const compactHidden = !!state.compact_mode && !state.compact_reveal;
-      const framePad = state.is_maximized ? 0 : 4;
-      const leftX = compactHidden ? framePad : (isVert ? (state.sidebar_width || 240) : framePad);
-      const notesW = state.notes_panel_open ? 320 : 0;
-      const contentW = Math.max(120, window.innerWidth - leftX - framePad - notesW);
-      const ratio = Math.max(0.25, Math.min(0.75, (e.clientX - leftX) / contentW));
+      const m = getLayoutMetrics();
+      if (!m) return;
+      const ratio = Math.max(0.25, Math.min(0.75, (e.clientX - m.leftX) / m.contentW));
       send({ cmd: "set_split_ratio", ratio });
     }
   });
@@ -1492,6 +1693,14 @@
         break;
       case "notes_data":
         notesData = msg.notes || [];
+        if (pendingSaveNoteTitle && activeNoteId == null) {
+          const match = notesData.find((n) => n.title === pendingSaveNoteTitle);
+          if (match) {
+            activeNoteId = match.id;
+            $("btn-note-delete").classList.remove("hidden");
+          }
+          pendingSaveNoteTitle = null;
+        }
         renderNotesList();
         break;
       case "open_find_bar":
@@ -1519,6 +1728,11 @@
 
   window.addEventListener("resize", () => {
     updateTabOverflowButtons();
+    if (state) {
+      const clampedSidebarW = Math.max(160, Math.min(state.sidebar_width || 240, Math.floor(window.innerWidth * 0.45)));
+      $("tab-sidebar-vertical").style.width = `${clampedSidebarW}px`;
+    }
+    positionOmniboxDropdown();
     updateSplitDivider();
   });
   send({ cmd: "request_state_sync" });

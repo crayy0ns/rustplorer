@@ -22,24 +22,36 @@
     const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
     const $ = (id) => document.getElementById(id);
 
+    function applyThemeMode(mode) {
+      const m = (mode || getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode") || "dark").trim().replace(/['"]/g, "");
+      document.body.classList.remove("theme-light", "theme-system");
+      if (m === "light") document.body.classList.add("theme-light");
+      else if (m === "system") document.body.classList.add("theme-system");
+    }
+    applyThemeMode();
+
     $("search").addEventListener("input", (e) => {
       send({ cmd: "list_history", query: e.target.value, limit: 500 });
     });
     $("btn-clear-all").addEventListener("click", () => {
       send({ cmd: "clear_browsing_data", range: "all_time", history: true, cookies: false, cache: false, downloads: false });
-      setTimeout(() => send({ cmd: "list_history", query: null, limit: 500 }), 120);
+      setTimeout(() => send({ cmd: "list_history", query: $("search").value || null, limit: 500 }), 160);
     });
 
     function render(entries) {
       const root = $("history-root");
       root.innerHTML = "";
-      if (!entries || entries.length === 0) {
+      const q = $("search").value.trim().toLowerCase();
+      const filtered = (entries || []).filter((item) =>
+        !q || (item.title || "").toLowerCase().includes(q) || (item.url || "").toLowerCase().includes(q)
+      );
+      if (filtered.length === 0) {
         root.innerHTML = `<div class="card muted">No browsing history found.</div>`;
         return;
       }
 
       const byDay = new Map();
-      entries.forEach((e) => {
+      filtered.forEach((e) => {
         if (!byDay.has(e.date_group)) byDay.set(e.date_group, []);
         byDay.get(e.date_group).push(e);
       });
@@ -50,10 +62,16 @@
         const hdr = document.createElement("div");
         hdr.className = "page-header";
         hdr.style.marginBottom = "10px";
-        hdr.innerHTML = `<strong>${day}</strong><button class="btn sm danger">Delete Day</button>`;
-        hdr.querySelector("button").addEventListener("click", () => {
+        const strong = document.createElement("strong");
+        strong.textContent = day;
+        const delDayBtn = document.createElement("button");
+        delDayBtn.className = "btn sm danger";
+        delDayBtn.textContent = "Delete Day";
+        delDayBtn.addEventListener("click", () => {
           send({ cmd: "delete_history_day", day });
         });
+        hdr.appendChild(strong);
+        hdr.appendChild(delDayBtn);
         card.appendChild(hdr);
 
         items.forEach((item) => {
@@ -67,8 +85,8 @@
               <div class="list-sub"></div>
             </div>
             <div class="actions-row">
-              <button class="btn sm btn-del-domain" title="Forget this domain">Forget Site</button>
-              <button class="btn sm btn-del">✕</button>
+              ${host ? `<button class="btn sm btn-del-domain" title="Forget this domain">Forget Site</button>` : ""}
+              <button class="btn sm btn-del" title="Remove entry" aria-label="Remove entry">✕</button>
             </div>
           `;
           const a = row.querySelector("a");
@@ -77,12 +95,19 @@
             ev.preventDefault();
             send({ cmd: "navigate", url: item.url });
           });
+          a.addEventListener("mousedown", (ev) => { if (ev.button === 1) ev.preventDefault(); });
+          a.addEventListener("auxclick", (ev) => {
+            if (ev.button === 1) {
+              ev.preventDefault();
+              send({ cmd: "open_link_in_tab", url: item.url, active: false });
+            }
+          });
           const dt = new Date(item.last_visited * 1000).toLocaleTimeString();
           row.querySelector(".list-sub").textContent = `${dt} · ${item.url} (${item.visit_count} visits)`;
           row.querySelector(".btn-del").addEventListener("click", () => {
             send({ cmd: "delete_history_entry", id: item.id });
           });
-          row.querySelector(".btn-del-domain").addEventListener("click", () => {
+          row.querySelector(".btn-del-domain")?.addEventListener("click", () => {
             if (host) send({ cmd: "delete_history_domain", domain: host });
           });
           card.appendChild(row);
@@ -93,7 +118,19 @@
 
     window.__rpReceive = (msg) => {
       if (msg.event === "history_data") render(msg.entries);
+      else if (msg.event === "config_data" && msg.config) {
+        applyThemeMode(msg.config.appearance?.theme);
+        if (msg.config.appearance?.accent_color) {
+          document.documentElement.style.setProperty("--rp-accent", msg.config.appearance.accent_color);
+        }
+      }
     };
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        send({ cmd: "get_config" });
+        send({ cmd: "list_history", query: $("search").value || null, limit: 500 });
+      }
+    });
     send({ cmd: "list_history", query: null, limit: 500 });
   </script>
 </body>

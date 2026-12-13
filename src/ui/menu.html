@@ -6,12 +6,43 @@
   <link rel="stylesheet" href="rustplorer://chrome/theme.css" />
   <style>
     :root {
+      color-scheme: dark;
       --bg: #1e1e26;
       --bg-hover: rgba(255, 255, 255, 0.08);
       --border: rgba(255, 255, 255, 0.12);
+      --border-shell: rgba(255, 255, 255, 0.16);
       --fg: #f1f2f6;
       --fg-muted: #9aa0ae;
-      --accent: #ff6b2b;
+      --scroll-thumb: rgba(255, 255, 255, 0.18);
+      --danger-bg: rgba(255, 85, 85, 0.16);
+      --danger-fg: #ff8a8a;
+      --accent: var(--rp-accent, #ff6b2b);
+    }
+    body.theme-light {
+      color-scheme: light;
+      --bg: #ffffff;
+      --bg-hover: rgba(0, 0, 0, 0.06);
+      --border: rgba(0, 0, 0, 0.1);
+      --border-shell: rgba(0, 0, 0, 0.16);
+      --fg: #15141a;
+      --fg-muted: #6c6c7a;
+      --scroll-thumb: rgba(0, 0, 0, 0.22);
+      --danger-bg: rgba(220, 38, 38, 0.1);
+      --danger-fg: #dc2626;
+    }
+    @media (prefers-color-scheme: light) {
+      body.theme-system {
+        color-scheme: light;
+        --bg: #ffffff;
+        --bg-hover: rgba(0, 0, 0, 0.06);
+        --border: rgba(0, 0, 0, 0.1);
+        --border-shell: rgba(0, 0, 0, 0.16);
+        --fg: #15141a;
+        --fg-muted: #6c6c7a;
+        --scroll-thumb: rgba(0, 0, 0, 0.22);
+        --danger-bg: rgba(220, 38, 38, 0.1);
+        --danger-fg: #dc2626;
+      }
     }
     * { box-sizing: border-box; }
     html, body {
@@ -21,23 +52,24 @@
       height: 100%;
       overflow-x: hidden;
       overflow-y: auto;
-      background: var(--bg-elevated, var(--bg));
-      color: var(--text, var(--fg));
+      background: var(--bg);
+      color: var(--fg);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-size: 12px;
       user-select: none;
       scrollbar-width: thin;
-      scrollbar-color: rgba(255,255,255,0.18) transparent;
+      scrollbar-color: var(--scroll-thumb) transparent;
     }
     ::-webkit-scrollbar { width: 5px; }
     ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 99px; }
+    ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 99px; }
     .menu-shell {
       display: flex;
       flex-direction: column;
       padding: 5px 6px;
       min-height: 100%;
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      border: 1px solid var(--border-shell);
+      background: var(--bg);
     }
     .menu-item {
       display: flex;
@@ -56,27 +88,43 @@
       cursor: pointer;
       transition: background 0.1s ease;
     }
+    .menu-item > span:first-child {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .menu-item:hover, .menu-item:focus-visible {
-      background: var(--bg-hover, rgba(255,255,255,0.09));
+      background: var(--bg-hover);
       outline: none;
+    }
+    .menu-item:focus-visible {
+      box-shadow: inset 0 0 0 1.5px var(--accent);
     }
     .menu-item .k {
       font-size: 11px;
-      color: var(--text-dim, var(--fg-muted));
+      color: var(--fg-muted);
       flex-shrink: 0;
     }
-    .menu-item.danger:hover {
-      background: rgba(255, 85, 85, 0.16);
-      color: #ff8a8a;
+    .menu-item.danger:hover, .menu-item.danger:focus-visible {
+      background: var(--danger-bg);
+      color: var(--danger-fg);
     }
     .menu-sep {
       height: 1px;
       margin: 3px 6px;
-      background: var(--border, rgba(255,255,255,0.1));
+      background: var(--border);
     }
   </style>
 </head>
 <body>
+  <script>
+    (() => {
+      const m = getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode").trim().replace(/['"]/g, "");
+      if (m === "light") document.body.classList.add("theme-light");
+      else if (m === "system") document.body.classList.add("theme-system");
+    })();
+  </script>
   <div class="menu-shell" id="menu-list" role="menu">
     <button class="menu-item" data-menu="command_palette"><span>Command Palette</span><span class="k">Ctrl+K</span></button>
     <div class="menu-sep"></div>
@@ -116,7 +164,9 @@
       }
     }
     const openedAt = Date.now();
-    document.querySelectorAll("[data-menu]").forEach((btn) => {
+    const menuItems = Array.from(document.querySelectorAll(".menu-item"));
+    menuItems.forEach((btn) => {
+      btn.setAttribute("role", "menuitem");
       btn.addEventListener("click", () => {
         const action = btn.getAttribute("data-menu");
         if (action) send({ cmd: "menu_action", action });
@@ -126,6 +176,22 @@
       if (e.key === "Escape") {
         e.preventDefault();
         send({ cmd: "close_app_menu" });
+        return;
+      }
+      if (menuItems.length === 0) return;
+      const curIdx = menuItems.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        menuItems[(curIdx + 1) % menuItems.length].focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        menuItems[(curIdx <= 0 ? menuItems.length - 1 : curIdx - 1)].focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        menuItems[0].focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        menuItems[menuItems.length - 1].focus();
       }
     });
     window.addEventListener("blur", () => {

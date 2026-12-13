@@ -5,9 +5,53 @@
   <title>Reader Mode — Rustplorer</title>
   <link rel="stylesheet" href="about_pages.css" />
   <style>
-    body.reader-light { background: #ffffff; color: #1f2328; }
-    body.reader-sepia { background: #f4ecd8; color: #3b2f1e; }
-    body.reader-dark { background: #1c1b22; color: #e8e6e3; }
+    body.reader-light {
+      color-scheme: light;
+      background: #ffffff;
+      color: #1f2328;
+      --bg-page: #ffffff;
+      --bg-card: #f6f8fa;
+      --bg-input: #f0f0f4;
+      --bg-hover: #e7e7ee;
+      --text-primary: #1f2328;
+      --text-secondary: #4a4a55;
+      --text-muted: #6e6e7a;
+      --border-subtle: rgba(0, 0, 0, 0.14);
+      --toolbar-bg: rgba(255, 255, 255, 0.88);
+    }
+    body.reader-sepia {
+      color-scheme: light;
+      background: #f4ecd8;
+      color: #3b2f1e;
+      --bg-page: #f4ecd8;
+      --bg-card: #ebe0c6;
+      --bg-input: #ece2cc;
+      --bg-hover: #e2d5b7;
+      --text-primary: #3b2f1e;
+      --text-secondary: #5c4a32;
+      --text-muted: #7a664b;
+      --border-subtle: rgba(59, 47, 30, 0.18);
+      --toolbar-bg: rgba(244, 236, 216, 0.88);
+    }
+    body.reader-dark {
+      color-scheme: dark;
+      background: #1c1b22;
+      color: #e8e6e3;
+      --bg-page: #1c1b22;
+      --bg-card: #2b2a33;
+      --bg-input: #14131a;
+      --bg-hover: #383744;
+      --text-primary: #fbfbfe;
+      --text-secondary: #cfcfd8;
+      --text-muted: #9b9aa6;
+      --border-subtle: rgba(255, 255, 255, 0.12);
+      --toolbar-bg: rgba(28, 27, 34, 0.88);
+    }
+
+    body.reader-light .btn:not(.primary):hover,
+    body.reader-sepia .btn:not(.primary):hover {
+      filter: brightness(0.95);
+    }
 
     .reader-toolbar {
       position: sticky;
@@ -17,10 +61,11 @@
       justify-content: center;
       gap: 12px;
       padding: 10px 16px;
-      background: rgba(128, 128, 128, 0.12);
+      background: var(--toolbar-bg, rgba(128, 128, 128, 0.12));
       backdrop-filter: blur(8px);
-      border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+      border-bottom: 1px solid var(--border-subtle);
       flex-wrap: wrap;
+      z-index: 10;
     }
     .reader-article {
       margin: 36px auto 80px;
@@ -28,9 +73,31 @@
       line-height: 1.75;
     }
     .reader-article h1 { line-height: 1.25; margin-bottom: 8px; }
-    .reader-meta { opacity: 0.7; font-size: 0.9em; margin-bottom: 28px; }
+    .reader-meta { opacity: 0.72; font-size: 0.9em; margin-bottom: 28px; }
     .reader-content img { max-width: 100%; height: auto; border-radius: 8px; }
-    .reader-content a { color: #ff7139; }
+    .reader-content a { color: var(--rp-accent); }
+    .reader-content pre, .reader-content code {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 0.9em;
+    }
+    .reader-content code { padding: 2px 5px; }
+    .reader-content pre { padding: 12px 14px; overflow-x: auto; }
+    .reader-content pre code { border: none; background: transparent; padding: 0; }
+    .reader-content blockquote {
+      margin: 16px 0;
+      padding: 6px 14px;
+      border-left: 3px solid var(--rp-accent);
+      opacity: 0.88;
+    }
+    .reader-content table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+    .reader-content th, .reader-content td {
+      border: 1px solid var(--border-subtle);
+      padding: 8px 10px;
+      text-align: left;
+    }
   </style>
 </head>
 <body class="reader-sepia">
@@ -67,7 +134,11 @@
 
     function applyPrefs(p) {
       prefs = p;
-      document.body.className = `reader-${p.theme || "sepia"}`;
+      const theme = p.theme || "sepia";
+      document.body.className = `reader-${theme}`;
+      document.querySelectorAll("[data-theme]").forEach((b) => {
+        b.classList.toggle("primary", b.dataset.theme === theme);
+      });
       const wrap = $("article-wrap");
       wrap.style.fontFamily = p.font_family;
       wrap.style.fontSize = `${p.font_size}px`;
