@@ -353,11 +353,36 @@ impl BrowserApp {
                 ..
             } => match win_event {
                 WindowEvent::CloseRequested => {
-                    self.close_window(window_id);
+                    let mut closed_popup = false;
+                    for win in self.windows.values_mut() {
+                        if win.is_menu_popup_id(window_id) {
+                            win.close_menu_popup();
+                            closed_popup = true;
+                            break;
+                        }
+                    }
+                    if !closed_popup {
+                        self.close_window(window_id);
+                    }
+                }
+                WindowEvent::Focused(focused) => {
+                    if !focused {
+                        for win in self.windows.values_mut() {
+                            if win.is_menu_popup_id(window_id) && !win.menu_popup_within_grace() {
+                                win.close_menu_popup();
+                                break;
+                            }
+                        }
+                    } else if let Some(win) = self.windows.get_mut(&window_id) {
+                        if !win.menu_popup_within_grace() {
+                            win.close_menu_popup();
+                        }
+                    }
                 }
                 WindowEvent::Resized(size) => {
                     let minimized = size.width == 0 || size.height == 0;
-                    if let Some(win) = self.windows.get(&window_id) {
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.close_menu_popup();
                         win.set_window_minimized_memory(minimized);
                         if !minimized {
                             let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -581,10 +606,12 @@ impl BrowserApp {
                 self.sync_window(window_id);
             }
             AppEvent::NewWindowReq { window_id, url } => {
+                let clean_url = strip_tracking_params(&url);
                 if let Some(win) = self.windows.get_mut(&window_id) {
+                    let active_group = win.tabs.active_tab().and_then(|t| t.group_id.clone());
                     let _ = win.open_new_tab(
-                        url,
-                        None,
+                        clean_url,
+                        active_group,
                         true,
                         self.config.clone(),
                         self.nav_policy.clone(),
@@ -851,6 +878,217 @@ impl BrowserApp {
             ChromeCommand::RequestStateSync => {
                 self.refresh_bookmarks_cache(window_id);
                 self.sync_window(window_id);
+            }
+            ChromeCommand::ToggleAppMenu => {
+                let had_popup = self
+                    .windows
+                    .get(&window_id)
+                    .is_some_and(|w| w.menu_popup.is_some());
+                if had_popup {
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.close_menu_popup();
+                    }
+                } else {
+                    let cfg = self.config.clone();
+                    let css = self.user_chrome_css.clone();
+                    let proxy = self.proxy.clone();
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.open_menu_popup(target, &cfg, &css, proxy);
+                    }
+                }
+            }
+            ChromeCommand::CloseAppMenu => {
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.close_menu_popup();
+                }
+            }
+            ChromeCommand::MenuAction { action } => {
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.close_menu_popup();
+                }
+                match action.as_str() {
+                    "command_palette" => {
+                        if let Some(win) = self.windows.get(&window_id) {
+                            win.push_host_event(None, &HostEvent::OpenCommandPalette);
+                        }
+                    }
+                    "new_tab" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::NewTab {
+                            url: None,
+                            group_id: None,
+                            active: true,
+                        },
+                        target,
+                    ),
+                    "new_window" => {
+                        self.handle_chrome_command(window_id, None, ChromeCommand::NewWindow, target)
+                    }
+                    "new_private" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::NewPrivateWindow,
+                        target,
+                    ),
+                    "goon_corner" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::OpenGoonCorner,
+                        target,
+                    ),
+                    "panic_mode" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::TogglePanicMode,
+                        target,
+                    ),
+                    "split_view" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::ToggleSplitView {
+                            partner_tab_id: None,
+                        },
+                        target,
+                    ),
+                    "swap_split" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::SwapSplitPanes,
+                        target,
+                    ),
+                    "compact_mode" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::ToggleCompactMode,
+                        target,
+                    ),
+                    "force_dark" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::ToggleForceDark,
+                        target,
+                    ),
+                    "pip" => {
+                        self.handle_chrome_command(window_id, None, ChromeCommand::TogglePip, target)
+                    }
+                    "notes_panel" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::ToggleNotesPanel,
+                        target,
+                    ),
+                    "free_ram" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::FreeRamNow,
+                        target,
+                    ),
+                    "bookmarks" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::NewTab {
+                            url: Some("about:bookmarks".into()),
+                            group_id: None,
+                            active: true,
+                        },
+                        target,
+                    ),
+                    "toggle_bookmarks_bar" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::ToggleBookmarksBar,
+                        target,
+                    ),
+                    "history" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::NewTab {
+                            url: Some("about:history".into()),
+                            group_id: None,
+                            active: true,
+                        },
+                        target,
+                    ),
+                    "downloads" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::NewTab {
+                            url: Some("about:downloads".into()),
+                            group_id: None,
+                            active: true,
+                        },
+                        target,
+                    ),
+                    "screenshot_viewport" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::CaptureScreenshot {
+                            mode: "viewport".into(),
+                            region: None,
+                            copy_only: false,
+                        },
+                        target,
+                    ),
+                    "screenshot_region" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::CaptureScreenshot {
+                            mode: "region".into(),
+                            region: None,
+                            copy_only: false,
+                        },
+                        target,
+                    ),
+                    "find_in_page" => {
+                        if let Some(win) = self.windows.get(&window_id) {
+                            win.push_host_event(None, &HostEvent::OpenFindBar);
+                        }
+                    }
+                    "reader_mode" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::ToggleReaderMode,
+                        target,
+                    ),
+                    "devtools" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::ToggleDevTools,
+                        target,
+                    ),
+                    "clear_data" => {
+                        if let Some(win) = self.windows.get(&window_id) {
+                            win.push_host_event(
+                                None,
+                                &HostEvent::OpenModal {
+                                    modal_id: "modal-clear-data".into(),
+                                },
+                            );
+                        }
+                    }
+                    "groups" => {
+                        if let Some(win) = self.windows.get(&window_id) {
+                            win.push_host_event(
+                                None,
+                                &HostEvent::OpenModal {
+                                    modal_id: "modal-groups".into(),
+                                },
+                            );
+                        }
+                    }
+                    "settings" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::NewTab {
+                            url: Some("about:settings".into()),
+                            group_id: None,
+                            active: true,
+                        },
+                        target,
+                    ),
+                    _ => {}
+                }
             }
             ChromeCommand::NewTab {
                 url,
@@ -1521,6 +1759,9 @@ impl BrowserApp {
                 right_overlay_width,
             } => {
                 if let Some(win) = self.windows.get_mut(&window_id) {
+                    if modal_open {
+                        win.close_menu_popup();
+                    }
                     win.overlay.modal_open = modal_open;
                     win.overlay.dropdown_height = dropdown_height;
                     win.overlay.find_bar_open = find_bar_open;

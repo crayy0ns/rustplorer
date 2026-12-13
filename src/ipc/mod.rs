@@ -192,6 +192,11 @@ pub enum ChromeCommand {
         right_overlay_width: u32,
     },
     RequestStateSync,
+    ToggleAppMenu,
+    CloseAppMenu,
+    MenuAction {
+        action: String,
+    },
     WindowDrag,
     WindowMinimize,
     WindowToggleMaximize,
@@ -466,6 +471,9 @@ pub enum HostEvent {
     OpenCommandPalette,
     OpenFindBar,
     OpenBookmarkPopover,
+    OpenModal {
+        modal_id: String,
+    },
     FocusOmnibox,
     StartRegionScreenshot,
     Toast {

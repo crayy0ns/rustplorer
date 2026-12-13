@@ -5,6 +5,7 @@ use wry::http::{header, Request, Response, StatusCode};
 pub const CHROME_HTML: &str = include_str!("../ui/chrome.html");
 pub const CHROME_CSS: &str = include_str!("../ui/chrome.css");
 pub const CHROME_JS: &str = include_str!("../ui/chrome.js");
+pub const MENU_HTML: &str = include_str!("../ui/menu.html");
 pub const INJECT_PAGE_JS: &str = include_str!("../ui/inject_page.js");
 pub const ABOUT_PAGES_CSS: &str = include_str!("../ui/about_pages.css");
 pub const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
@@ -107,6 +108,11 @@ pub fn handle_rustplorer_protocol(
             StatusCode::OK,
             "application/javascript; charset=utf-8",
             Cow::Borrowed(CHROME_JS.as_bytes()),
+        ),
+        ("chrome", "menu.html") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(MENU_HTML.as_bytes()),
         ),
         ("chrome", "theme.css") => {
             let mut css = build_theme_override_css(config);

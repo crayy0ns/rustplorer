@@ -1205,12 +1205,11 @@
 
   $("btn-menu").addEventListener("click", (e) => {
     e.stopPropagation();
-    const menu = $("app-menu");
-    const willOpen = menu.classList.contains("hidden");
-    menu.classList.toggle("hidden", !willOpen);
+    $("app-menu")?.classList.add("hidden");
     modalOpen = false;
-    rightOverlayWidth = willOpen ? 296 : 0;
+    rightOverlayWidth = 0;
     syncOverlay();
+    send({ cmd: "toggle_app_menu" });
   });
 
   document.querySelectorAll("[data-menu]").forEach((btn) => {
@@ -1487,6 +1486,10 @@
         break;
       case "open_bookmark_popover":
         openBookmarkModal();
+        break;
+      case "open_modal":
+        if (msg.modal_id === "modal-groups") openGroupsModal();
+        else if (msg.modal_id) openModal(msg.modal_id);
         break;
       case "focus_omnibox":
         $("omnibox-input").focus();

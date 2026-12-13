@@ -1,7 +1,8 @@
 use crate::browser::events::AppEvent;
 use crate::browser::protocol::{protocol_to_display_about, resolve_about_to_protocol};
 use crate::browser::webview_host::{
-    build_chrome_webview, build_tab_webview, set_webview_low_memory, ContextPool, NavPolicy,
+    build_chrome_webview, build_menu_popup_webview, build_tab_webview, set_webview_low_memory,
+    ContextPool, NavPolicy,
 };
 use crate::config::{AppConfig, TabLayout};
 use crate::core::memory::measure_browser_memory;
@@ -57,6 +58,8 @@ pub struct BrowserWindow {
     pub live_process_count: usize,
     pub is_fullscreen: bool,
     pub was_maximized_before_fs: bool,
+    pub menu_popup: Option<(Window, WebView)>,
+    pub menu_popup_opened_at: Option<std::time::Instant>,
 }
 
 impl BrowserWindow {
@@ -134,6 +137,8 @@ impl BrowserWindow {
             live_process_count: mem.process_count,
             is_fullscreen: false,
             was_maximized_before_fs: false,
+            menu_popup: None,
+            menu_popup_opened_at: None,
         })
     }
 
@@ -751,6 +756,100 @@ impl BrowserWindow {
         };
 
         self.push_host_event(None, &HostEvent::StateSync { state: snap });
+    }
+
+    pub fn close_menu_popup(&mut self) {
+        self.menu_popup = None;
+        self.menu_popup_opened_at = None;
+    }
+
+    pub fn is_menu_popup_id(&self, id: WindowId) -> bool {
+        self.menu_popup
+            .as_ref()
+            .is_some_and(|(w, _)| w.id() == id)
+    }
+
+    pub fn menu_popup_within_grace(&self) -> bool {
+        self.menu_popup_opened_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250))
+    }
+
+    pub fn open_menu_popup(
+        &mut self,
+        event_loop: &EventLoopWindowTarget<AppEvent>,
+        config: &Arc<RwLock<AppConfig>>,
+        user_chrome_css: &Arc<String>,
+        proxy: EventLoopProxy<AppEvent>,
+    ) {
+        self.close_menu_popup();
+
+        let scale = self.window.scale_factor();
+        let pos = self
+            .window
+            .inner_position()
+            .unwrap_or_else(|_| tao::dpi::PhysicalPosition::new(0, 0));
+        let inner = self.window.inner_size().to_logical::<f64>(scale);
+        let win_w = inner.width.max(320.0);
+        let win_h = inner.height.max(300.0);
+
+        let top_bar_h = {
+            let cfg = config.read().unwrap_or_else(|e| e.into_inner());
+            if self.compact_mode && !self.compact_reveal {
+                10.0
+            } else if cfg.appearance.tab_layout == TabLayout::Vertical {
+                44.0
+            } else {
+                86.0
+            }
+        };
+
+        let popup_w = 278.0;
+        let popup_h = 620.0_f64.min((win_h - top_bar_h - 12.0).max(260.0));
+        let x = pos.x + ((win_w - popup_w - 8.0) * scale).round() as i32;
+        let y = pos.y + (top_bar_h * scale).round() as i32;
+
+        let mut wb = WindowBuilder::new()
+            .with_title("Rustplorer Menu")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_always_on_top(true)
+            .with_transparent(false)
+            .with_visible(true)
+            .with_inner_size(LogicalSize::new(popup_w, popup_h))
+            .with_position(tao::dpi::PhysicalPosition::new(x, y));
+
+        #[cfg(target_os = "windows")]
+        {
+            wb = wb.with_skip_taskbar(true).with_undecorated_shadow(true);
+        }
+
+        let popup_win = match wb.build(event_loop) {
+            Ok(w) => w,
+            Err(e) => {
+                warn!("Failed to build menu popup window: {e}");
+                return;
+            }
+        };
+
+        let parent_wid = self.window.id();
+        match build_menu_popup_webview(
+            &popup_win,
+            parent_wid,
+            &mut self.ctx_pool,
+            config,
+            user_chrome_css,
+            proxy,
+        ) {
+            Ok(wv) => {
+                popup_win.set_focus();
+                let _ = wv.focus();
+                self.menu_popup = Some((popup_win, wv));
+                self.menu_popup_opened_at = Some(std::time::Instant::now());
+            }
+            Err(e) => {
+                warn!("Failed to build menu popup webview: {e}");
+            }
+        }
     }
 
     pub fn begin_resize(&self, dir_str: &str) {

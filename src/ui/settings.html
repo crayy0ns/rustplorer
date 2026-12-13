@@ -83,6 +83,14 @@
         <div class="setting-label"><strong>Block Background Autoplay</strong><span>Require user click before media autoplays</span></div>
         <input id="block-autoplay" type="checkbox" />
       </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Lazy Background Tabs</strong><span>Load opened background tabs only when focused</span></div>
+        <input id="lazy-background-tabs" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Aggressive RAM Trim</strong><span>Automatically trim working set when minimizing or sleeping tabs</span></div>
+        <input id="aggressive-ram-trim" type="checkbox" />
+      </div>
     </div>
 
     <div class="card">
@@ -167,6 +175,8 @@
       $("max-loaded-tabs").value = c.tabs.max_loaded_tabs ?? 6;
       $("lazy-restore-pinned").checked = c.tabs.lazy_restore_pinned !== false;
       $("block-autoplay").checked = c.tabs.block_background_autoplay !== false;
+      $("lazy-background-tabs").checked = c.tabs.lazy_background_tabs !== false;
+      $("aggressive-ram-trim").checked = c.tabs.aggressive_ram_trim !== false;
       if (c.goon_corner) {
         $("gc-enabled").checked = c.goon_corner.enabled !== false;
         $("gc-pin").value = c.goon_corner.pin_code || "";
@@ -216,6 +226,8 @@
       cfg.tabs.max_loaded_tabs = Math.max(0, parseInt($("max-loaded-tabs").value || "6", 10));
       cfg.tabs.lazy_restore_pinned = $("lazy-restore-pinned").checked;
       cfg.tabs.block_background_autoplay = $("block-autoplay").checked;
+      cfg.tabs.lazy_background_tabs = $("lazy-background-tabs").checked;
+      cfg.tabs.aggressive_ram_trim = $("aggressive-ram-trim").checked;
       cfg.goon_corner = cfg.goon_corner || {};
       cfg.goon_corner.enabled = $("gc-enabled").checked;
       cfg.goon_corner.pin_code = $("gc-pin").value;

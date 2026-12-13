@@ -78,6 +78,17 @@
           card.className = "tile";
           card.innerHTML = `<button class="tile-del" title="Remove">✕</button><div class="tile-icon">${s.icon || "🌐"}</div><div class="tile-title"></div>`;
           card.querySelector(".tile-title").textContent = s.title;
+          card.addEventListener("mousedown", (e) => {
+            if (e.button === 1 && !e.target.classList.contains("tile-del")) {
+              e.preventDefault();
+            }
+          });
+          card.addEventListener("auxclick", (e) => {
+            if (e.button === 1 && !e.target.classList.contains("tile-del")) {
+              e.preventDefault();
+              send({ cmd: "open_link_in_tab", url: s.url, active: false });
+            }
+          });
           card.addEventListener("click", (e) => {
             if (e.target.classList.contains("tile-del")) {
               e.stopPropagation();
@@ -100,6 +111,14 @@
             row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><button class="btn sm">Open</button>`;
             row.querySelector(".list-title").textContent = r.title || r.url;
             row.querySelector(".list-sub").textContent = r.url;
+            const openRecentBg = (e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                send({ cmd: "open_link_in_tab", url: r.url, active: false });
+              }
+            };
+            row.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+            row.addEventListener("auxclick", openRecentBg);
             row.querySelector("button").addEventListener("click", () => send({ cmd: "navigate", url: r.url }));
             recent.appendChild(row);
           });

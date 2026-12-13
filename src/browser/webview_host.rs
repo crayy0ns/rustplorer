@@ -155,6 +155,52 @@ fn sanitize_dir_segment(s: &str) -> String {
         .collect()
 }
 
+fn prepare_chrome_builder<'a>(
+    ctx: &'a mut WebContext,
+    window_id: WindowId,
+    url: &str,
+    bounds: Option<Rect>,
+    config: &Arc<RwLock<AppConfig>>,
+    user_chrome_css: &Arc<String>,
+    proxy: EventLoopProxy<AppEvent>,
+) -> WebViewBuilder<'a> {
+    let cfg_proto = config.clone();
+    let css_proto = user_chrome_css.clone();
+    #[cfg(target_os = "windows")]
+    let browser_args = {
+        let cfg = config.read().unwrap_or_else(|e| e.into_inner());
+        memory_saver_browser_args(cfg.tabs.block_background_autoplay, cfg.tabs.max_loaded_tabs)
+    };
+
+    let mut builder = WebViewBuilder::with_web_context(ctx)
+        .with_url(url)
+        .with_devtools(true)
+        .with_clipboard(true)
+        .with_custom_protocol("rustplorer".to_string(), move |_id, req| {
+            let cfg_guard = cfg_proto.read().unwrap_or_else(|e| e.into_inner());
+            handle_rustplorer_protocol(req, &cfg_guard, &css_proto)
+        })
+        .with_ipc_handler(move |req| {
+            let _ = proxy.send_event(AppEvent::ChromeIpc {
+                window_id,
+                raw: req.body().clone(),
+            });
+        });
+
+    if let Some(b) = bounds {
+        builder = builder.with_bounds(b);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder
+            .with_browser_accelerator_keys(false)
+            .with_additional_browser_args(browser_args);
+    }
+
+    builder
+}
+
 /// Builds the full-window Chrome UI WebView.
 pub fn build_chrome_webview(
     window: &Window,
@@ -171,38 +217,43 @@ pub fn build_chrome_webview(
     };
 
     let ctx = ctx_pool.context_for_group(None, false);
-    let cfg_proto = config.clone();
-    let css_proto = user_chrome_css.clone();
-    #[cfg(target_os = "windows")]
-    let browser_args = {
-        let cfg = config.read().unwrap_or_else(|e| e.into_inner());
-        memory_saver_browser_args(cfg.tabs.block_background_autoplay, cfg.tabs.max_loaded_tabs)
-    };
-
-    let builder = WebViewBuilder::with_web_context(ctx)
-        .with_bounds(bounds)
-        .with_url("rustplorer://chrome/index.html")
-        .with_devtools(true)
-        .with_clipboard(true)
-        .with_custom_protocol("rustplorer".to_string(), move |_id, req| {
-            let cfg_guard = cfg_proto.read().unwrap_or_else(|e| e.into_inner());
-            handle_rustplorer_protocol(req, &cfg_guard, &css_proto)
-        })
-        .with_ipc_handler(move |req| {
-            let _ = proxy.send_event(AppEvent::ChromeIpc {
-                window_id,
-                raw: req.body().clone(),
-            });
-        });
-
-    #[cfg(target_os = "windows")]
-    let builder = builder
-        .with_browser_accelerator_keys(false)
-        .with_additional_browser_args(browser_args);
+    let builder = prepare_chrome_builder(
+        ctx,
+        window_id,
+        "rustplorer://chrome/index.html",
+        Some(bounds),
+        &config,
+        &user_chrome_css,
+        proxy,
+    );
 
     let wv = build_child_platform(builder, window)?;
     set_webview_low_memory(&wv, true);
     Ok(wv)
+}
+
+/// Builds a native root WebView inside the borderless floating App Menu popup window.
+pub fn build_menu_popup_webview(
+    popup_window: &Window,
+    parent_window_id: WindowId,
+    ctx_pool: &mut ContextPool,
+    config: &Arc<RwLock<AppConfig>>,
+    user_chrome_css: &Arc<String>,
+    proxy: EventLoopProxy<AppEvent>,
+) -> Result<WebView> {
+    let ctx = ctx_pool.context_for_group(None, false);
+    let builder = prepare_chrome_builder(
+        ctx,
+        parent_window_id,
+        "rustplorer://chrome/menu.html",
+        None,
+        config,
+        user_chrome_css,
+        proxy,
+    );
+    builder
+        .build(popup_window)
+        .map_err(|e| BrowserError::WebView(e.to_string()))
 }
 
 /// Builds a content tab WebView inside `window` using the container's `WebContext`.
