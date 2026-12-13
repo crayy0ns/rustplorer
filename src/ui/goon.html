@@ -206,6 +206,22 @@
     const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
     const $ = (id) => document.getElementById(id);
 
+    function normalizeHttpUrl(raw) {
+      let u = String(raw || "").trim();
+      if (!u) return null;
+      if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u)) {
+        u = "https://" + u;
+      }
+      try {
+        const parsed = new URL(u);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+        if (parsed.hostname.toLowerCase().startsWith("rustplorer.")) return null;
+        return parsed.href;
+      } catch (_) {
+        return null;
+      }
+    }
+
     function applyThemeMode(mode) {
       const m = (mode || getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode") || "dark").trim().replace(/['"]/g, "");
       document.documentElement.classList.remove("theme-light", "theme-system");
@@ -265,17 +281,17 @@
             <button class="btn sm primary go-btn">Load</button>
             <button class="btn sm pop-btn" title="Open in Isolated Tab">↗</button>
           </div>
-          <iframe class="wall-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"></iframe>
+          <iframe class="wall-frame" sandbox="allow-scripts allow-forms allow-presentation"></iframe>
         `;
         const inp = pane.querySelector("input");
         const frame = pane.querySelector("iframe");
-        inp.value = wallUrls[i] || "";
-        if (wallUrls[i]) frame.src = wallUrls[i];
+        const initialUrl = normalizeHttpUrl(wallUrls[i]);
+        inp.value = initialUrl || "";
+        if (initialUrl) frame.src = initialUrl;
 
         const loadUrl = () => {
-          let u = inp.value.trim();
+          const u = normalizeHttpUrl(inp.value);
           if (!u) return;
-          if (!/^https?:\/\//i.test(u)) u = "https://" + u;
           wallUrls[i] = u;
           inp.value = u;
           frame.src = u;
@@ -283,7 +299,7 @@
         pane.querySelector(".go-btn").addEventListener("click", loadUrl);
         inp.addEventListener("keydown", (e) => { if (e.key === "Enter") loadUrl(); });
         pane.querySelector(".pop-btn").addEventListener("click", () => {
-          const u = inp.value.trim();
+          const u = normalizeHttpUrl(inp.value);
           if (u) send({ cmd: "new_tab", url: u, group_id: "goon_corner" });
         });
         grid.appendChild(pane);
@@ -357,11 +373,14 @@
         row.querySelector(".list-title").textContent = item.title;
         row.querySelector(".list-sub").textContent = `[${item.category}] ${item.url}${item.notes ? " · " + item.notes : ""}`;
         row.querySelector(".open-btn").addEventListener("click", () => {
-          send({ cmd: "new_tab", url: item.url, group_id: "goon_corner" });
+          const safeUrl = normalizeHttpUrl(item.url);
+          if (safeUrl) send({ cmd: "new_tab", url: safeUrl, group_id: "goon_corner" });
         });
         row.querySelector(".wall-send-btn").addEventListener("click", () => {
+          const safeUrl = normalizeHttpUrl(item.url);
+          if (!safeUrl) return;
           const slot = wallUrls.findIndex((u) => !u);
-          wallUrls[slot >= 0 ? slot : 0] = item.url;
+          wallUrls[slot >= 0 ? slot : 0] = safeUrl;
           document.querySelector('[data-view="wall"]').click();
         });
         row.querySelector(".del-btn").addEventListener("click", () => {
@@ -372,9 +391,8 @@
     }
 
     const addStash = () => {
-      let url = $("st-url").value.trim();
+      const url = normalizeHttpUrl($("st-url").value);
       if (!url) { $("st-url").focus(); return; }
-      if (!/^https?:\/\//i.test(url)) url = "https://" + url;
       send({
         cmd: "upsert_goon_stash",
         title: $("st-title").value.trim() || url,
