@@ -1635,9 +1635,10 @@
     }
   });
 
-  // Forward shortcuts typed inside chrome UI (with repeat guard)
+  // Forward shortcuts typed inside chrome UI (with repeat and AltGr guards)
   window.addEventListener("keydown", (e) => {
     if (e.repeat) return;
+    if (e.getModifierState && e.getModifierState("AltGraph")) return;
     if (e.key === "Escape") {
       closeModals();
       closeAllMenus();

@@ -680,9 +680,10 @@
     true
   );
 
-  // 9. Forward Browser Keyboard Shortcuts (with repeat guard)
+  // 9. Forward Browser Keyboard Shortcuts (with repeat and AltGr guards)
   window.addEventListener("keydown", (e) => {
     if (e.repeat) return;
+    if (e.getModifierState && e.getModifierState("AltGraph")) return;
     const k = e.key;
     const low = k.length === 1 ? k.toLowerCase() : k;
     const isBrowserCombo =
