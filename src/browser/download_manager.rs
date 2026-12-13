@@ -394,25 +394,69 @@ async fn stream_download(
     Ok(())
 }
 
+fn is_windows_reserved_name(stem: &str) -> bool {
+    let upper = stem.trim_end_matches(' ').to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Sanitizes an untrusted download filename against path traversal, control chars,
+/// trailing dots/spaces, and Windows reserved device names.
+pub fn sanitize_download_filename(raw: &str) -> String {
+    let mapped: String = raw
+        .chars()
+        .filter(|&c| !c.is_control())
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = mapped.trim_start_matches(' ').trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return "download.bin".to_string();
+    }
+    let base_stem = trimmed.split('.').next().unwrap_or("");
+    if is_windows_reserved_name(base_stem) {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 pub fn derive_filename_from_url(url_str: &str) -> String {
     if let Ok(u) = url::Url::parse(url_str) {
         if let Some(seg) = u.path_segments().and_then(|mut s| s.next_back()) {
-            if !seg.trim().is_empty() {
-                return seg.to_string();
-            }
+            return sanitize_download_filename(seg);
         }
     }
     "download.bin".to_string()
 }
 
 pub fn ensure_unique_path(dir: &Path, filename: &str) -> PathBuf {
-    let clean: String = filename
-        .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            _ => c,
-        })
-        .collect();
+    let clean = sanitize_download_filename(filename);
     let candidate = dir.join(&clean);
     if !candidate.exists() {
         return candidate;
@@ -439,24 +483,71 @@ pub fn ensure_unique_path(dir: &Path, filename: &str) -> PathBuf {
     dir.join(format!("{stem}_{}", Uuid::new_v4()))
 }
 
-/// Opens a downloaded file with the OS default application.
-pub fn open_downloaded_file(path: &str) -> crate::error::Result<()> {
-    open::that(path).map_err(|e| crate::error::BrowserError::Io(std::io::Error::other(e)))
+fn is_unc_path_str(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    low.starts_with(r"\\?\unc\")
+        || low.starts_with("//?/unc/")
+        || (s.starts_with(r"\\") && !s.starts_with(r"\\?\"))
+        || s.starts_with("//")
 }
 
-/// Opens the OS file manager highlighting the downloaded file.
-pub fn show_downloaded_in_folder(path: &str) -> crate::error::Result<()> {
-    let p = Path::new(path);
+/// Validates that `path` exists, is not a UNC path, and resolves inside `downloads_dir`.
+pub fn validate_path_in_downloads_dir(
+    path: &str,
+    downloads_dir: &Path,
+) -> crate::error::Result<PathBuf> {
+    if path.trim().is_empty() || path.contains('\0') || is_unc_path_str(path) {
+        return Err(crate::error::BrowserError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Invalid or UNC download path blocked",
+        )));
+    }
+    let canon_dir = std::fs::canonicalize(downloads_dir)?;
+    let canon_path = std::fs::canonicalize(Path::new(path))?;
+
+    if is_unc_path_str(&canon_dir.to_string_lossy()) || is_unc_path_str(&canon_path.to_string_lossy())
+    {
+        return Err(crate::error::BrowserError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "UNC download path blocked",
+        )));
+    }
+    if !canon_path.starts_with(&canon_dir) || canon_path == canon_dir {
+        return Err(crate::error::BrowserError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Path is outside configured downloads directory",
+        )));
+    }
+
     #[cfg(target_os = "windows")]
     {
-        let arg = format!("/select,{}", p.to_string_lossy());
+        let s = canon_path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(canon_path)
+}
+
+/// Opens a downloaded file with the OS default application after validating containment in `downloads_dir`.
+pub fn open_downloaded_file(path: &str, downloads_dir: &Path) -> crate::error::Result<()> {
+    let safe_path = validate_path_in_downloads_dir(path, downloads_dir)?;
+    open::that(&safe_path).map_err(|e| crate::error::BrowserError::Io(std::io::Error::other(e)))
+}
+
+/// Opens the OS file manager highlighting the downloaded file after validating containment in `downloads_dir`.
+pub fn show_downloaded_in_folder(path: &str, downloads_dir: &Path) -> crate::error::Result<()> {
+    let safe_path = validate_path_in_downloads_dir(path, downloads_dir)?;
+    #[cfg(target_os = "windows")]
+    {
+        let arg = format!("/select,{}", safe_path.to_string_lossy());
         std::process::Command::new("explorer")
             .arg(arg)
             .spawn()?;
     }
     #[cfg(target_os = "linux")]
     {
-        let parent = p.parent().unwrap_or_else(|| Path::new("."));
+        let parent = safe_path.parent().unwrap_or_else(|| Path::new("."));
         std::process::Command::new("xdg-open")
             .arg(parent)
             .spawn()?;
@@ -465,7 +556,7 @@ pub fn show_downloaded_in_folder(path: &str) -> crate::error::Result<()> {
     {
         std::process::Command::new("open")
             .arg("-R")
-            .arg(p)
+            .arg(&safe_path)
             .spawn()?;
     }
     Ok(())

@@ -81,6 +81,7 @@ pub fn run_browser() -> Result<()> {
         whitelisted_hosts,
         https_exceptions,
         downloads_dir: PathBuf::from(&initial_config.downloads.directory),
+        authorized_internal_navs: HashMap::new(),
     }));
 
     let user_chrome_css = Arc::new(paths.read_user_chrome_css());
@@ -667,9 +668,17 @@ impl BrowserApp {
                 }
 
                 if url_changed {
+                    if !display_url.starts_with("about:reader") {
+                        if let Some(win) = self.windows.get_mut(&window_id) {
+                            win.reader_store.clear_request(&tab_id);
+                        }
+                    }
                     self.refresh_bookmarks_cache(window_id);
                 }
                 if is_finished {
+                    if display_url != "about:blank" {
+                        self.clear_tab_nav_auth(&tab_id);
+                    }
                     let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                     if let Some(win) = self.windows.get_mut(&window_id) {
                         win.mark_tab_first_paint_ready(&tab_id, &cfg);
@@ -680,7 +689,20 @@ impl BrowserApp {
                 }
             }
             AppEvent::NewWindowReq { window_id, url } => {
-                let clean_url = strip_tracking_params(&url);
+                let is_internal = self
+                    .windows
+                    .get(&window_id)
+                    .and_then(|w| w.tabs.active_tab())
+                    .map(|t| {
+                        let low = t.url.to_ascii_lowercase();
+                        low.starts_with("about:") || low.starts_with("rustplorer://about/")
+                    })
+                    .unwrap_or(false);
+                if !is_safe_web_link_url(&url, is_internal) {
+                    warn!("Blocked unsafe NewWindowReq URL: {url}");
+                    return;
+                }
+                let clean_url = protocol_to_display_about(&strip_tracking_params(&url));
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     let active_group = win.tabs.active_tab().and_then(|t| t.group_id.clone());
                     let _ = win.open_new_tab(
@@ -912,7 +934,9 @@ impl BrowserApp {
                 target_url,
                 host,
             } => {
+                self.authorize_tab_nav(&tab_id, "about:https-warning");
                 if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.reader_store.clear_request(&tab_id);
                     let encoded_url = url::form_urlencoded::byte_serialize(target_url.as_bytes())
                         .collect::<String>();
                     let encoded_host =
@@ -1368,6 +1392,15 @@ impl BrowserApp {
                         .home_page
                         .clone()
                 });
+                let target_low = target_url.trim().to_ascii_lowercase();
+                if target_low.starts_with("rustplorer://chrome")
+                    || target_low.starts_with("http://rustplorer.chrome")
+                    || target_low.starts_with("https://rustplorer.chrome")
+                    || (source_tab_id.is_some() && !is_safe_web_link_url(&target_url, true))
+                {
+                    warn!("Blocked unsafe NewTab URL: {target_url}");
+                    return;
+                }
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     let effective_group = group_id.or_else(|| win.active_workspace.clone());
                     let _ = win.open_new_tab(
@@ -1417,6 +1450,7 @@ impl BrowserApp {
                 self.sync_window(window_id);
             }
             ChromeCommand::CloseTab { tab_id } => {
+                self.clear_tab_nav_auth(&tab_id);
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.close_tab(&tab_id);
                     if win.tabs.tabs.is_empty() {
@@ -1604,6 +1638,22 @@ impl BrowserApp {
                         OmniboxResolution::Search { url: u, .. } => u,
                     }
                 };
+                let target_low = target_url.to_ascii_lowercase();
+                if target_low.starts_with("rustplorer://chrome")
+                    || target_low.starts_with("http://rustplorer.chrome")
+                    || target_low.starts_with("https://rustplorer.chrome")
+                    || (source_tab_id.is_some() && !is_safe_web_link_url(&target_url, true))
+                {
+                    warn!("Blocked unsafe Navigate URL: {target_url}");
+                    return;
+                }
+                let active_id = self
+                    .windows
+                    .get(&window_id)
+                    .and_then(|w| w.tabs.active_tab_id.clone());
+                if let Some(aid) = active_id {
+                    self.authorize_tab_nav(&aid, &target_url);
+                }
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.navigate_active(&target_url);
                 }
@@ -1612,41 +1662,79 @@ impl BrowserApp {
                 self.sync_window(window_id);
             }
             ChromeCommand::GoBack => {
+                let mut nav_auth: Option<(String, String)> = None;
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     if let Some(dest) = win.tabs.active_tab_mut().and_then(|t| t.go_back()) {
+                        if let Some(aid) = win.tabs.active_tab_id.clone() {
+                            nav_auth = Some((aid, dest.clone()));
+                        }
                         win.load_history_url(&dest);
                     }
+                }
+                if let Some((aid, dest)) = nav_auth {
+                    self.authorize_tab_nav(&aid, &dest);
                 }
                 self.refresh_bookmarks_cache(window_id);
                 self.sync_window(window_id);
             }
             ChromeCommand::GoForward => {
+                let mut nav_auth: Option<(String, String)> = None;
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     if let Some(dest) = win.tabs.active_tab_mut().and_then(|t| t.go_forward()) {
+                        if let Some(aid) = win.tabs.active_tab_id.clone() {
+                            nav_auth = Some((aid, dest.clone()));
+                        }
                         win.load_history_url(&dest);
                     }
+                }
+                if let Some((aid, dest)) = nav_auth {
+                    self.authorize_tab_nav(&aid, &dest);
                 }
                 self.refresh_bookmarks_cache(window_id);
                 self.sync_window(window_id);
             }
             ChromeCommand::JumpHistory { index } => {
+                let mut nav_auth: Option<(String, String)> = None;
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     if let Some(dest) = win
                         .tabs
                         .active_tab_mut()
                         .and_then(|t| t.go_to_history_index(index))
                     {
+                        if let Some(aid) = win.tabs.active_tab_id.clone() {
+                            nav_auth = Some((aid, dest.clone()));
+                        }
                         win.load_history_url(&dest);
                     }
+                }
+                if let Some((aid, dest)) = nav_auth {
+                    self.authorize_tab_nav(&aid, &dest);
                 }
                 self.refresh_bookmarks_cache(window_id);
                 self.sync_window(window_id);
             }
             ChromeCommand::Reload { hard } => {
+                let mut reload_auth: Option<(String, String)> = None;
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     if let Some(aid) = win.tabs.active_tab_id.clone() {
+                        win.reader_store.clear_request(&aid);
                         if let Some(tab) = win.tabs.get_tab_mut(&aid) {
                             tab.is_loading = true;
+                            reload_auth = Some((aid.clone(), tab.url.clone()));
+                        }
+                        if let Some((ref id, ref cur_url)) = reload_auth {
+                            let low = cur_url.trim().to_ascii_lowercase();
+                            let mut pol =
+                                self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
+                            if low.starts_with("about:")
+                                || low.starts_with("rustplorer://about/")
+                                || low.starts_with("file:")
+                            {
+                                pol.authorized_internal_navs
+                                    .insert(id.clone(), cur_url.trim().to_string());
+                            } else {
+                                pol.authorized_internal_navs.remove(id);
+                            }
                         }
                         if let Some(wv) = win.tab_webviews.get(&aid) {
                             if hard {
@@ -1680,6 +1768,13 @@ impl BrowserApp {
                     .general
                     .home_page
                     .clone();
+                if let Some(aid) = self
+                    .windows
+                    .get(&window_id)
+                    .and_then(|w| w.tabs.active_tab_id.clone())
+                {
+                    self.authorize_tab_nav(&aid, &home);
+                }
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.navigate_active(&home);
                 }
@@ -1746,7 +1841,31 @@ impl BrowserApp {
                 self.sync_window(window_id);
             }
             ChromeCommand::AllowHttpsFallback { host, url } => {
-                let clean = host.trim().to_ascii_lowercase();
+                if !is_safe_web_link_url(&url, false) {
+                    warn!("Blocked unsafe AllowHttpsFallback URL: {url}");
+                    return;
+                }
+                if let Some(ref sid) = source_tab_id {
+                    let from_warning_page = self
+                        .windows
+                        .get(&window_id)
+                        .and_then(|w| w.tabs.get_tab(sid))
+                        .map(|t| t.url.to_ascii_lowercase().starts_with("about:https-warning"))
+                        .unwrap_or(false);
+                    if !from_warning_page {
+                        warn!("Blocked AllowHttpsFallback from non-warning tab {sid}");
+                        return;
+                    }
+                }
+                let parsed_host = Url::parse(&url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                    .unwrap_or_default();
+                let clean = if !parsed_host.is_empty() {
+                    parsed_host
+                } else {
+                    host.trim().to_ascii_lowercase()
+                };
                 if !clean.is_empty() {
                     {
                         let mut pol = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
@@ -1760,6 +1879,13 @@ impl BrowserApp {
                             }
                         },
                     );
+                }
+                if let Some(aid) = self
+                    .windows
+                    .get(&window_id)
+                    .and_then(|w| w.tabs.active_tab_id.clone())
+                {
+                    self.clear_tab_nav_auth(&aid);
                 }
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.navigate_active(&url);
@@ -1982,12 +2108,28 @@ impl BrowserApp {
                 );
             }
             ChromeCommand::OpenDownloadFile { path } => {
-                if let Err(e) = open_downloaded_file(&path) {
+                let downloads_dir = PathBuf::from(
+                    &self
+                        .config
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .downloads
+                        .directory,
+                );
+                if let Err(e) = open_downloaded_file(&path, &downloads_dir) {
                     warn!("Open download failed: {e}");
                 }
             }
             ChromeCommand::ShowDownloadInFolder { path } => {
-                if let Err(e) = show_downloaded_in_folder(&path) {
+                let downloads_dir = PathBuf::from(
+                    &self
+                        .config
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .downloads
+                        .directory,
+                );
+                if let Err(e) = show_downloaded_in_folder(&path, &downloads_dir) {
                     warn!("Show in folder failed: {e}");
                 }
             }
@@ -2329,9 +2471,23 @@ impl BrowserApp {
             }
             ChromeCommand::PageSpaNav { tab_id, url, title } => {
                 let target_tab_id = source_tab_id.clone().unwrap_or(tab_id);
+                let is_internal = self
+                    .windows
+                    .get(&window_id)
+                    .and_then(|w| w.tabs.get_tab(&target_tab_id))
+                    .map(|t| {
+                        let low = t.url.to_ascii_lowercase();
+                        low.starts_with("about:") || low.starts_with("rustplorer://about/")
+                    })
+                    .unwrap_or(false);
+                if !is_safe_web_link_url(&url, is_internal) {
+                    warn!("Blocked unsafe PageSpaNav URL: {url}");
+                    return;
+                }
                 let display_url = protocol_to_display_about(&url);
                 let mut record_visit: Option<(String, String, String)> = None;
                 if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.reader_store.clear_request(&target_tab_id);
                     let is_priv = win.is_private;
                     if let Some(tab) = win.tabs.get_tab_mut(&target_tab_id) {
                         tab.update_spa_url(&display_url, &title);
@@ -2372,17 +2528,40 @@ impl BrowserApp {
             }
             ChromeCommand::PageReaderExtracted { tab_id, article } => {
                 let target_tab_id = source_tab_id.clone().unwrap_or(tab_id);
+                let mut accepted = false;
                 if let Some(win) = self.windows.get_mut(&window_id) {
-                    win.reader_store.insert(target_tab_id.clone(), article);
+                    let active_id = win.tabs.active_tab_id.clone();
+                    let fallback_url = win
+                        .tabs
+                        .get_tab(&target_tab_id)
+                        .map(|t| t.url.clone())
+                        .unwrap_or_default();
+                    if !win.reader_store.accept_extracted(
+                        active_id.as_deref(),
+                        &target_tab_id,
+                        article,
+                        &fallback_url,
+                    ) {
+                        warn!(
+                            "Rejected unsolicited or unsafe PageReaderExtracted for tab {target_tab_id}"
+                        );
+                        return;
+                    }
                     if let Some(tab) = win.tabs.get_tab_mut(&target_tab_id) {
                         tab.is_reader_mode = true;
                         tab.url = "about:reader".to_string();
                     }
-                    if let Some(wv) = win.tab_webviews.get(&target_tab_id) {
-                        let _ = wv.load_url("rustplorer://about/reader");
-                    }
+                    accepted = true;
                 }
-                self.sync_window(window_id);
+                if accepted {
+                    self.authorize_tab_nav(&target_tab_id, "about:reader");
+                    if let Some(win) = self.windows.get(&window_id) {
+                        if let Some(wv) = win.tab_webviews.get(&target_tab_id) {
+                            let _ = wv.load_url("rustplorer://about/reader");
+                        }
+                    }
+                    self.sync_window(window_id);
+                }
             }
             ChromeCommand::PageShortcut {
                 ctrl,
@@ -3214,28 +3393,70 @@ impl BrowserApp {
         self.sync_window(window_id);
     }
 
+    fn authorize_tab_nav(&self, tab_id: &str, url: &str) {
+        let low = url.trim().to_ascii_lowercase();
+        let mut policy = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
+        if low.starts_with("about:")
+            || low.starts_with("rustplorer://about/")
+            || low.starts_with("file:")
+        {
+            policy
+                .authorized_internal_navs
+                .insert(tab_id.to_string(), url.trim().to_string());
+        } else {
+            policy.authorized_internal_navs.remove(tab_id);
+        }
+    }
+
+    fn clear_tab_nav_auth(&self, tab_id: &str) {
+        let mut policy = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
+        policy.authorized_internal_navs.remove(tab_id);
+    }
+
     fn toggle_reader_mode(&mut self, window_id: WindowId) {
+        let mut exit_target: Option<(String, String)> = None;
         if let Some(win) = self.windows.get_mut(&window_id) {
             let Some(active_id) = win.tabs.active_tab_id.clone() else {
                 return;
             };
-            let is_already_reader = win
+            let (is_already_reader, is_internal_page) = win
                 .tabs
                 .get_tab(&active_id)
-                .map(|t| t.is_reader_mode)
-                .unwrap_or(false);
+                .map(|t| {
+                    let low = t.url.to_ascii_lowercase();
+                    (
+                        t.is_reader_mode,
+                        low.starts_with("about:") || low.starts_with("rustplorer://"),
+                    )
+                })
+                .unwrap_or((false, false));
             if is_already_reader {
+                win.reader_store.clear_request(&active_id);
                 if let Some(article) = win.reader_store.get(&active_id).cloned() {
                     if let Some(tab) = win.tabs.get_tab_mut(&active_id) {
                         tab.is_reader_mode = false;
                     }
-                    win.navigate_active(&article.source_url);
+                    if is_safe_web_link_url(&article.source_url, false) {
+                        exit_target = Some((active_id, article.source_url));
+                    } else {
+                        exit_target = Some((active_id, "about:newtab".to_string()));
+                    }
                 }
-            } else if let Some(wv) = win.tab_webviews.get(&active_id) {
-                let _ = wv.evaluate_script(
-                    "window.__rpExtractReader && window.__rpExtractReader();",
-                );
+            } else if !is_internal_page {
+                if let Some(wv) = win.tab_webviews.get(&active_id) {
+                    win.reader_store.request_extraction(active_id.clone());
+                    let _ = wv.evaluate_script(
+                        "window.__rpExtractReader && window.__rpExtractReader();",
+                    );
+                }
             }
+        }
+        if let Some((aid, dest)) = exit_target {
+            self.authorize_tab_nav(&aid, &dest);
+            if let Some(win) = self.windows.get_mut(&window_id) {
+                win.navigate_active(&dest);
+            }
+            self.sync_window(window_id);
         }
     }
 

@@ -865,6 +865,7 @@ impl BrowserWindow {
         let Some(active_id) = self.tabs.active_tab_id.clone() else {
             return;
         };
+        self.reader_store.clear_request(&active_id);
         let resolved = resolve_about_to_protocol(url);
         let display = protocol_to_display_about(&resolved);
 
@@ -893,6 +894,7 @@ impl BrowserWindow {
         let Some(active_id) = self.tabs.active_tab_id.clone() else {
             return;
         };
+        self.reader_store.clear_request(&active_id);
         let resolved = resolve_about_to_protocol(url);
         let display = protocol_to_display_about(&resolved);
 

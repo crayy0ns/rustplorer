@@ -344,23 +344,108 @@ pub fn is_internal_about_origin(origin_url: &str, tab_url: &str) -> bool {
     if !tab_is_about {
         return false;
     }
-    let orig_low = origin_url.trim().to_ascii_lowercase();
-    orig_low.is_empty()
-        || orig_low.starts_with("rustplorer://about/")
+    let orig_trimmed = origin_url.trim();
+    if orig_trimmed.is_empty() || orig_trimmed.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let orig_low = orig_trimmed.to_ascii_lowercase();
+    orig_low.starts_with("rustplorer://about/")
         || orig_low.starts_with("http://rustplorer.about/")
         || orig_low.starts_with("https://rustplorer.about/")
 }
 
+/// Returns true when the given hostname targets the custom `rustplorer.*` WebView2 host namespace.
+pub fn is_rustplorer_custom_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == "rustplorer" || lower.starts_with("rustplorer.")
+}
+
 /// Validates navigation / new-tab link URLs emitted from pages.
 pub fn is_safe_web_link_url(url: &str, allow_internal: bool) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "http" | "https" => {
+            let Some(host) = parsed.host_str() else {
+                return false;
+            };
+            let host_low = host.to_ascii_lowercase();
+            if is_rustplorer_custom_host(&host_low) {
+                return allow_internal && host_low == "rustplorer.about";
+            }
+            true
+        }
+        "about" => allow_internal,
+        "rustplorer" => allow_internal && parsed.host_str() == Some("about"),
+        _ => false,
+    }
+}
+
+fn normalize_internal_about_target(url: &str) -> String {
+    let resolved = crate::browser::protocol::resolve_about_to_protocol(url.trim());
+    crate::browser::protocol::protocol_to_display_about(&resolved)
+}
+
+/// Enforces URL scheme and internal-page origin boundaries inside a content tab's navigation handler.
+/// External pages cannot navigate (or iframe-navigate) to `rustplorer://*`, `http(s)://rustplorer.*`,
+/// `file://*`, `javascript:*`, `vbscript:*`, or privileged `about:*` pages unless explicitly authorized by the host.
+pub fn is_allowed_tab_navigation(url: &str, authorized_internal_url: Option<&str>) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("javascript:") || lower.starts_with("vbscript:") {
+        return false;
+    }
+    if lower.starts_with("about:") {
+        return lower == "about:blank" || lower == "about:srcdoc";
+    }
+    if lower.starts_with("data:") || lower.starts_with("blob:") {
         return true;
     }
-    if allow_internal && (lower.starts_with("about:") || lower.starts_with("rustplorer://about/")) {
-        return true;
+    if lower.starts_with("file:") {
+        return authorized_internal_url
+            .map(|auth| auth.trim().to_ascii_lowercase().starts_with("file:"))
+            .unwrap_or(false);
     }
-    false
+
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "rustplorer" => {
+            if parsed.host_str() != Some("about") {
+                return false;
+            }
+            let target = normalize_internal_about_target(trimmed);
+            authorized_internal_url
+                .map(|auth| normalize_internal_about_target(auth) == target)
+                .unwrap_or(false)
+        }
+        "http" | "https" => {
+            let Some(host) = parsed.host_str() else {
+                return false;
+            };
+            let host_low = host.to_ascii_lowercase();
+            if is_rustplorer_custom_host(&host_low) {
+                if host_low != "rustplorer.about" {
+                    return false;
+                }
+                let target = normalize_internal_about_target(trimmed);
+                return authorized_internal_url
+                    .map(|auth| normalize_internal_about_target(auth) == target)
+                    .unwrap_or(false);
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Enforces privilege separation between external web pages, internal `about:` pages, and the trusted Chrome UI.

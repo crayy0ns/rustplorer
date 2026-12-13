@@ -8,14 +8,44 @@ use uuid::Uuid;
 pub type TabId = String;
 pub type GroupId = String;
 
-/// Strips oversized base64 data: favicons so IPC and RAM stay lean.
+/// Allows only `http://`, `https://`, or safe raster `data:image/` favicons within size limits.
 pub fn sanitize_favicon(fav: &str) -> String {
     let trimmed = fav.trim();
-    if trimmed.len() > 8192 {
-        String::new()
-    } else {
-        trimmed.to_string()
+    if trimmed.is_empty() || trimmed.len() > 8192 || trimmed.chars().any(|c| c.is_control()) {
+        return String::new();
     }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+            if !host.is_empty() && host != "rustplorer" && !host.starts_with("rustplorer.") {
+                return trimmed.to_string();
+            }
+        }
+        return String::new();
+    }
+    if let Some(after) = lower.strip_prefix("data:image/") {
+        if !after.contains(',') {
+            return String::new();
+        }
+        let subtype = after.split([';', ',']).next().unwrap_or("");
+        if matches!(
+            subtype,
+            "png"
+                | "jpeg"
+                | "jpg"
+                | "webp"
+                | "gif"
+                | "x-icon"
+                | "vnd.microsoft.icon"
+                | "bmp"
+                | "ico"
+                | "avif"
+        ) {
+            return trimmed.to_string();
+        }
+    }
+    String::new()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

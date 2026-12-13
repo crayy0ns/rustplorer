@@ -1,14 +1,18 @@
 use chrono::{Duration, Utc};
-use rustplorer::browser::download_manager::{merge_download_records, DownloadManager};
+use rustplorer::browser::download_manager::{
+    derive_filename_from_url, ensure_unique_path, merge_download_records,
+    sanitize_download_filename, validate_path_in_downloads_dir, DownloadManager,
+};
 use rustplorer::config::{AppConfig, ThemeMode};
 use rustplorer::core::adblock::{strip_tracking_params, AdBlocker};
 use rustplorer::core::memory::measure_browser_memory;
 use rustplorer::core::omnibox::{autocomplete, fuzzy_score, parse_input, AutocompleteKind, OmniboxResolution};
-use rustplorer::core::reader::sanitize_reader_html;
+use rustplorer::core::reader::{sanitize_reader_html, ReaderArticle, ReaderStore};
 use rustplorer::core::shortcuts::{parse_shortcut_str, ShortcutAction, ShortcutMap};
 use rustplorer::core::tabs::{sanitize_favicon, TabManager, TabState};
 use rustplorer::ipc::{
-    is_command_allowed_from_content, is_internal_about_origin, is_safe_web_link_url, ChromeCommand,
+    is_allowed_tab_navigation, is_command_allowed_from_content, is_internal_about_origin,
+    is_safe_web_link_url, ChromeCommand,
 };
 use rustplorer::storage::db::Database;
 use rustplorer::storage::downloads::{DownloadRecord, DownloadStatus};
@@ -437,10 +441,12 @@ fn test_goon_stash_isolation_and_new_shortcuts() {
 
 #[test]
 fn test_ipc_privilege_separation_and_safe_links() {
-    // Origin checks
+    // Origin checks: empty/external origins must NEVER bypass privilege separation
     assert!(is_internal_about_origin("rustplorer://about/settings", "about:settings"));
     assert!(is_internal_about_origin("http://rustplorer.about/newtab", "about:newtab"));
-    assert!(is_internal_about_origin("", "about:history"));
+    assert!(is_internal_about_origin("https://rustplorer.about/goon", "about:goon"));
+    assert!(!is_internal_about_origin("", "about:history"));
+    assert!(!is_internal_about_origin("https://rustplorer.about.evil.com/", "about:settings"));
     assert!(!is_internal_about_origin("https://evil.com/", "about:settings"));
     assert!(!is_internal_about_origin("rustplorer://about/settings", "https://evil.com/"));
 
@@ -784,4 +790,287 @@ fn test_vk_shortcut_matching_for_webview2_accelerators() {
     // Normal text editing combos must remain unbound so WebView2 handles them natively
     assert_eq!(map.match_vk(true, false, false, 0x43), None); // Ctrl+C
     assert_eq!(map.match_vk(true, false, false, 0x56), None); // Ctrl+V
+}
+
+#[test]
+fn test_security_reader_sanitizer_and_explicit_request_gate() {
+    // 1. HTML sanitizer blocks all known XSS vectors and bypasses
+    let vectors = [
+        r#"<script>alert(1)</script >"#,
+        r#"<SCRIPT>alert(1)</SCRIPT	
+>"#,
+        r#"<style>body{background:url(javascript:alert(1))}</style>"#,
+        r#"<iframe srcdoc="<script>alert(1)</script>"></iframe>"#,
+        r#"<object data="https://evil.com/x.swf"></object>"#,
+        r#"<embed src="https://evil.com/x.swf">"#,
+        r#"<svg onload=alert(1)><script>alert(2)</script></svg>"#,
+        r#"<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;img src=x onerror=alert(1)&gt;">"#,
+        r#"<meta http-equiv="refresh" content="0;url=javascript:alert(1)">"#,
+        r#"<base href="https://evil.com/">"#,
+        r#"<form action="https://evil.com"><button formaction="javascript:alert(1)">Go</button><input onfocus=alert(1) autofocus></form>"#,
+        r#"<video><source onerror=alert(1)></video><audio src=x onerror=alert(1)></audio>"#,
+        r#"<details open ontoggle=alert(1)><summary>Hi</summary></details>"#,
+        r#"<link rel="stylesheet" href="https://evil.com/x.css">"#,
+        r#"<img/onerror=alert(1) src="https://example.com/ok.png">"#,
+        "<img\tonerror='alert(1)' src=\"https://example.com/ok.png\">",
+        "<p\r\nonmouseover=alert(1) style=\"color:red\" id=\"art-body\">Text</p>",
+        r#"<a href="JaVaScRiPt:alert(1)">Bad1</a>"#,
+        r#"<a href="&#106;&#x61;vascript:alert(1)">Bad2</a>"#,
+        r#"<a href="j&#9;a&#10;vascript&colon;alert(1)">Bad3</a>"#,
+        r#"<a href="vbscript:msgbox(1)">Bad4</a>"#,
+        r#"<a href="data:text/html,<script>alert(1)</script>">Bad5</a>"#,
+        r#"<img src="data:image/svg+xml,<svg onload=alert(1)>">"#,
+    ];
+
+    for payload in vectors {
+        let clean = sanitize_reader_html(payload);
+        let low = clean.to_ascii_lowercase();
+        assert!(!low.contains("<script"), "script leaked in: {clean}");
+        assert!(!low.contains("<style"), "style leaked in: {clean}");
+        assert!(!low.contains("<iframe"), "iframe leaked in: {clean}");
+        assert!(!low.contains("<object"), "object leaked in: {clean}");
+        assert!(!low.contains("<embed"), "embed leaked in: {clean}");
+        assert!(!low.contains("<svg"), "svg leaked in: {clean}");
+        assert!(!low.contains("<math"), "math leaked in: {clean}");
+        assert!(!low.contains("<meta"), "meta leaked in: {clean}");
+        assert!(!low.contains("<base"), "base leaked in: {clean}");
+        assert!(!low.contains("<form"), "form leaked in: {clean}");
+        assert!(!low.contains("<input"), "input leaked in: {clean}");
+        assert!(!low.contains("<button"), "button leaked in: {clean}");
+        assert!(!low.contains("<video"), "video leaked in: {clean}");
+        assert!(!low.contains("<audio"), "audio leaked in: {clean}");
+        assert!(!low.contains("<source"), "source leaked in: {clean}");
+        assert!(!low.contains("<details"), "details leaked in: {clean}");
+        assert!(!low.contains("<link"), "link leaked in: {clean}");
+        assert!(!low.contains("onerror"), "onerror leaked in: {clean}");
+        assert!(!low.contains("onload"), "onload leaked in: {clean}");
+        assert!(!low.contains("onfocus"), "onfocus leaked in: {clean}");
+        assert!(!low.contains("ontoggle"), "ontoggle leaked in: {clean}");
+        assert!(!low.contains("onmouseover"), "onmouseover leaked in: {clean}");
+        assert!(!low.contains("style="), "style attr leaked in: {clean}");
+        assert!(!low.contains("srcdoc="), "srcdoc attr leaked in: {clean}");
+        assert!(!low.contains("formaction="), "formaction attr leaked in: {clean}");
+        assert!(!low.contains("id="), "id attr leaked in: {clean}");
+        assert!(!low.contains("javascript:"), "javascript: leaked in: {clean}");
+        assert!(!low.contains("vbscript:"), "vbscript: leaked in: {clean}");
+        assert!(!low.contains("data:text/html"), "data:text/html leaked in: {clean}");
+        assert!(!low.contains("data:image/svg+xml"), "svg data URI leaked in: {clean}");
+    }
+
+    // Legitimate article content & raster data images remain intact
+    let legit = r#"<article><h2>Heading</h2><p>Read <a href="https://rust-lang.org/learn" title="Rust">docs</a>.</p><img src="data:image/png;base64,AAAA" alt="diagram"><pre><code>let x = 1;</code></pre></article>"#;
+    let clean_legit = sanitize_reader_html(legit);
+    assert!(clean_legit.contains("<h2>Heading</h2>"));
+    assert!(clean_legit.contains(r#"<a href="https://rust-lang.org/learn""#));
+    assert!(clean_legit.contains(r#"src="data:image/png;base64,AAAA""#));
+    assert!(clean_legit.contains("<pre><code>let x = 1;</code></pre>"));
+
+    // 2. Explicit user-request gate in ReaderStore rejects unsolicited extraction
+    let mut store = ReaderStore::new();
+    let mk_article = |src: &str| ReaderArticle {
+        title: "Evil".into(),
+        byline: "".into(),
+        site_name: "".into(),
+        content_html: "<p>Hi</p><script>alert(1)</script>".into(),
+        text_length: 2,
+        source_url: src.into(),
+    };
+
+    // Unsolicited PageReaderExtracted without ToggleReaderMode -> rejected
+    assert!(!store.accept_extracted(Some("tab-1"), "tab-1", mk_article("https://evil.com"), "https://evil.com"));
+    assert!(store.get("tab-1").is_none());
+
+    // Requested for tab-1, but arrives when tab-2 is active -> rejected and request consumed
+    store.request_extraction("tab-1".into());
+    assert!(!store.accept_extracted(Some("tab-2"), "tab-1", mk_article("https://example.com"), "https://example.com"));
+    assert!(store.get("tab-1").is_none());
+
+    // Cleared on navigation -> rejected
+    store.request_extraction("tab-1".into());
+    store.clear_request("tab-1");
+    assert!(!store.accept_extracted(Some("tab-1"), "tab-1", mk_article("https://example.com"), "https://example.com"));
+
+    // Properly requested for active tab-1 -> accepted once, sanitized, and replay rejected;
+    // unsafe source_url falls back to safe current tab URL
+    store.request_extraction("tab-1".into());
+    assert!(store.accept_extracted(Some("tab-1"), "tab-1", mk_article("about:settings"), "https://example.com/post"));
+    let stored = store.get("tab-1").unwrap();
+    assert_eq!(stored.source_url, "https://example.com/post");
+    assert_eq!(stored.content_html, "<p>Hi</p>");
+    assert!(!store.accept_extracted(Some("tab-1"), "tab-1", mk_article("https://example.com/post"), "https://example.com/post"));
+}
+
+#[test]
+fn test_security_ipc_origin_scheme_and_navigation_boundaries() {
+    // Empty origin must NEVER be treated as internal even on about:* tab URLs (e.g., sandboxed iframe)
+    assert!(!is_internal_about_origin("", "about:goon"));
+    assert!(!is_internal_about_origin("   ", "rustplorer://about/settings"));
+    assert!(!is_internal_about_origin("about:blank", "about:goon"));
+    assert!(!is_internal_about_origin("https://attacker.test/frame", "about:goon"));
+    assert!(!is_internal_about_origin("http://rustplorer.about.attacker.test/", "about:settings"));
+
+    // Valid internal origins
+    assert!(is_internal_about_origin("rustplorer://about/goon", "about:goon"));
+    assert!(is_internal_about_origin("http://rustplorer.about/goon", "about:goon"));
+    assert!(is_internal_about_origin("https://rustplorer.about/settings", "about:settings"));
+
+    // External content must strictly reject rustplorer.* HTTP(S), rustplorer:, file:, javascript:, data:, vbscript:
+    let blocked_external = [
+        "http://rustplorer.about/settings",
+        "https://RUSTPLORER.ABOUT/goon",
+        "http://rustplorer.chrome/index.html",
+        "https://user@rustplorer.about/settings",
+        "rustplorer://about/settings",
+        "rustplorer://chrome/index.html",
+        "about:settings",
+        "file:///C:/Windows/win.ini",
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+    ];
+    for u in blocked_external {
+        assert!(!is_safe_web_link_url(u, false), "External link should be blocked: {u}");
+        assert!(
+            !is_command_allowed_from_content(
+                &ChromeCommand::PageSpaNav {
+                    tab_id: "t1".into(),
+                    url: u.into(),
+                    title: "".into(),
+                },
+                false
+            ),
+            "PageSpaNav should block: {u}"
+        );
+        assert!(
+            !is_command_allowed_from_content(
+                &ChromeCommand::OpenLinkInTab {
+                    url: u.into(),
+                    active: true,
+                },
+                false
+            ),
+            "OpenLinkInTab should block: {u}"
+        );
+        assert!(
+            !is_command_allowed_from_content(
+                &ChromeCommand::OpenLinkInSplit { url: u.into() },
+                false
+            ),
+            "OpenLinkInSplit should block: {u}"
+        );
+    }
+
+    // Even internal pages cannot open rustplorer.chrome or file/javascript/data/vbscript links
+    assert!(!is_safe_web_link_url("http://rustplorer.chrome/index.html", true));
+    assert!(!is_safe_web_link_url("rustplorer://chrome/index.html", true));
+    assert!(!is_safe_web_link_url("vbscript:msgbox(1)", true));
+    assert!(!is_safe_web_link_url("data:text/html,hi", true));
+
+    // WebView2 navigation handler boundary
+    assert!(is_allowed_tab_navigation("https://example.com/article", None));
+    assert!(is_allowed_tab_navigation("about:blank", None));
+    assert!(!is_allowed_tab_navigation("http://rustplorer.about/settings", None));
+    assert!(!is_allowed_tab_navigation("https://RUSTPLORER.ABOUT/goon", None));
+    assert!(!is_allowed_tab_navigation("http://rustplorer.chrome/index.html", None));
+    assert!(!is_allowed_tab_navigation("rustplorer://about/settings", None));
+    assert!(!is_allowed_tab_navigation("rustplorer://chrome/index.html", None));
+    assert!(!is_allowed_tab_navigation("file:///C:/Windows/win.ini", None));
+    assert!(!is_allowed_tab_navigation("about:settings", None));
+    assert!(!is_allowed_tab_navigation("javascript:alert(1)", None));
+    assert!(!is_allowed_tab_navigation("vbscript:msgbox(1)", None));
+
+    // Host-authorized navigation works ONLY for the matching target
+    assert!(is_allowed_tab_navigation(
+        "http://rustplorer.about/reader",
+        Some("about:reader")
+    ));
+    assert!(!is_allowed_tab_navigation(
+        "http://rustplorer.about/settings",
+        Some("about:reader")
+    ));
+    assert!(!is_allowed_tab_navigation(
+        "http://rustplorer.chrome/index.html",
+        Some("about:reader")
+    ));
+}
+
+#[test]
+fn test_security_download_filename_path_validation_and_favicon() {
+    // Filename sanitization
+    assert_eq!(sanitize_download_filename("."), "download.bin");
+    assert_eq!(sanitize_download_filename(".."), "download.bin");
+    assert_eq!(sanitize_download_filename("...  "), "download.bin");
+    assert_eq!(sanitize_download_filename("report.pdf.. "), "report.pdf");
+    assert_eq!(sanitize_download_filename("bad\x00\x07\x1fname.txt"), "badname.txt");
+    assert_eq!(sanitize_download_filename("CON"), "_CON");
+    assert_eq!(sanitize_download_filename("nul.txt"), "_nul.txt");
+    assert_eq!(sanitize_download_filename("Com1.tar.gz"), "_Com1.tar.gz");
+    assert_eq!(sanitize_download_filename("LPT9.exe"), "_LPT9.exe");
+    assert_eq!(derive_filename_from_url("https://example.com/.."), "download.bin");
+    assert_eq!(derive_filename_from_url("https://example.com/AUX.zip"), "_AUX.zip");
+
+    let dl_dir = TempDir::new().unwrap();
+    let outside_dir = TempDir::new().unwrap();
+    let safe_file = ensure_unique_path(dl_dir.path(), "CON.txt");
+    assert_eq!(safe_file.file_name().unwrap().to_str().unwrap(), "_CON.txt");
+    std::fs::write(&safe_file, b"ok").unwrap();
+
+    let outside_file = outside_dir.path().join("evil.exe");
+    std::fs::write(&outside_file, b"nope").unwrap();
+
+    // Valid download inside downloads_dir succeeds
+    assert!(validate_path_in_downloads_dir(
+        safe_file.to_str().unwrap(),
+        dl_dir.path()
+    )
+    .is_ok());
+
+    // Outside path, non-existent path, downloads_dir itself, traversal, and UNC paths fail
+    assert!(validate_path_in_downloads_dir(
+        outside_file.to_str().unwrap(),
+        dl_dir.path()
+    )
+    .is_err());
+    assert!(validate_path_in_downloads_dir(
+        dl_dir.path().join("missing.bin").to_str().unwrap(),
+        dl_dir.path()
+    )
+    .is_err());
+    assert!(validate_path_in_downloads_dir(
+        dl_dir.path().to_str().unwrap(),
+        dl_dir.path()
+    )
+    .is_err());
+    let traversal = format!(
+        "{}\\..\\{}",
+        dl_dir.path().display(),
+        outside_file.file_name().unwrap().to_str().unwrap()
+    );
+    assert!(validate_path_in_downloads_dir(&traversal, dl_dir.path()).is_err());
+    assert!(validate_path_in_downloads_dir(r"\\attacker\share\payload.exe", dl_dir.path()).is_err());
+    assert!(validate_path_in_downloads_dir("//attacker/share/payload.exe", dl_dir.path()).is_err());
+    assert!(validate_path_in_downloads_dir(r"\\?\UNC\attacker\share\payload.exe", dl_dir.path()).is_err());
+
+    // Favicon scheme allowlist
+    assert_eq!(
+        sanitize_favicon("https://example.com/icon.png"),
+        "https://example.com/icon.png"
+    );
+    assert_eq!(
+        sanitize_favicon("http://example.com/favicon.ico"),
+        "http://example.com/favicon.ico"
+    );
+    assert_eq!(
+        sanitize_favicon("data:image/png;base64,iVBORw0KGgo="),
+        "data:image/png;base64,iVBORw0KGgo="
+    );
+    assert_eq!(
+        sanitize_favicon("data:image/webp;base64,UklGRg=="),
+        "data:image/webp;base64,UklGRg=="
+    );
+    assert_eq!(sanitize_favicon("data:image/svg+xml;base64,PHN2Zy8+"), "");
+    assert_eq!(sanitize_favicon("data:text/html,<script>alert(1)</script>"), "");
+    assert_eq!(sanitize_favicon("javascript:alert(1)"), "");
+    assert_eq!(sanitize_favicon("file:///C:/icon.png"), "");
+    assert_eq!(sanitize_favicon("http://rustplorer.about/icon.png"), "");
 }

@@ -6,6 +6,7 @@ use crate::core::adblock::AdBlocker;
 use crate::core::shortcuts::ShortcutMap;
 use crate::core::tabs::{GroupId, TabId};
 use crate::error::{BrowserError, Result};
+use crate::ipc::is_allowed_tab_navigation;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +40,7 @@ pub struct NavPolicy {
     pub whitelisted_hosts: HashSet<String>,
     pub https_exceptions: HashSet<String>,
     pub downloads_dir: PathBuf,
+    pub authorized_internal_navs: HashMap<TabId, String>,
 }
 
 /// Manages `wry::WebContext` storage partitions for default, container groups, and private browsing.
@@ -367,6 +369,21 @@ pub fn build_tab_webview(
     let proxy_dl_start = proxy.clone();
     let proxy_dl_done = proxy.clone();
 
+    {
+        let mut policy = nav_policy.write().unwrap_or_else(|e| e.into_inner());
+        let low = initial_url.trim().to_ascii_lowercase();
+        if low.starts_with("about:")
+            || low.starts_with("rustplorer://about/")
+            || low.starts_with("file:")
+        {
+            policy
+                .authorized_internal_navs
+                .insert(tab_id.clone(), initial_url.trim().to_string());
+        } else {
+            policy.authorized_internal_navs.remove(tab_id);
+        }
+    }
+
     let init_script = build_init_script(tab_id, is_muted, &nav_policy, user_content_css);
 
     let mut builder = WebViewBuilder::with_web_context(ctx)
@@ -410,19 +427,24 @@ pub fn build_tab_webview(
             false
         })
         .with_navigation_handler(move |url| {
-            let lower = url.to_ascii_lowercase();
+            let policy = nav_policy_clone.read().unwrap_or_else(|e| e.into_inner());
+            let authorized = policy.authorized_internal_navs.get(&tid_nav).map(|s| s.as_str());
+            if !is_allowed_tab_navigation(&url, authorized) {
+                return false;
+            }
+
+            let lower = url.trim().to_ascii_lowercase();
             if lower.starts_with("rustplorer://")
                 || lower.starts_with("http://rustplorer.")
                 || lower.starts_with("https://rustplorer.")
                 || lower.starts_with("data:")
                 || lower.starts_with("blob:")
-                || lower.starts_with("file://")
+                || lower.starts_with("file:")
                 || lower.starts_with("about:")
             {
                 return true;
             }
 
-            let policy = nav_policy_clone.read().unwrap_or_else(|e| e.into_inner());
             let req_host = Url::parse(&url)
                 .ok()
                 .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
