@@ -1,3 +1,4 @@
+use crate::core::shortcuts::ShortcutAction;
 use crate::core::tabs::TabId;
 use crate::ipc::HostEvent;
 use std::path::PathBuf;
@@ -83,5 +84,12 @@ pub enum AppEvent {
         window_id: WindowId,
         id: String,
         url: String,
+    },
+    ShortcutTriggered {
+        window_id: WindowId,
+        action: ShortcutAction,
+    },
+    DismissOverlays {
+        window_id: WindowId,
     },
 }

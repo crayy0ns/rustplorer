@@ -770,3 +770,18 @@ fn test_history_delete_by_day_and_download_manager_pruning() {
 
     handle.shutdown();
 }
+
+#[test]
+fn test_vk_shortcut_matching_for_webview2_accelerators() {
+    let cfg = AppConfig::default();
+    let map = ShortcutMap::from_config(&cfg.shortcuts);
+    assert_eq!(map.match_vk(true, true, false, 0x4F), Some(ShortcutAction::OpenBookmarks)); // Ctrl+Shift+O
+    assert_eq!(map.match_vk(true, true, false, 0x45), Some(ShortcutAction::ToggleSidebarTabs)); // Ctrl+Shift+E
+    assert_eq!(map.match_vk(true, false, false, 0x4B), Some(ShortcutAction::CommandPalette)); // Ctrl+K
+    assert_eq!(map.match_vk(true, false, false, 0x4C), Some(ShortcutAction::FocusOmnibox)); // Ctrl+L
+    assert_eq!(map.match_vk(true, false, false, 0x46), Some(ShortcutAction::FindInPage)); // Ctrl+F
+    assert_eq!(map.match_vk(true, false, true, 0x53), Some(ShortcutAction::ToggleSplitView)); // Ctrl+Alt+S
+    // Normal text editing combos must remain unbound so WebView2 handles them natively
+    assert_eq!(map.match_vk(true, false, false, 0x43), None); // Ctrl+C
+    assert_eq!(map.match_vk(true, false, false, 0x56), None); // Ctrl+V
+}

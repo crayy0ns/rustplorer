@@ -6,11 +6,13 @@ use crate::browser::webview_host::{
 };
 use crate::config::{AppConfig, TabLayout, ThemeMode};
 use crate::core::reader::ReaderStore;
+use crate::core::shortcuts::ShortcutMap;
 use crate::core::tabs::{TabId, TabManager};
 use crate::error::{BrowserError, Result};
 use crate::ipc::{ChromeStateSnapshot, FloatingMenuItem, HostEvent};
 use crate::storage::bookmarks::Bookmark;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use tao::dpi::LogicalSize;
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
@@ -70,6 +72,8 @@ pub struct BrowserWindow {
     pub is_private: bool,
     pub ctx_pool: ContextPool,
     pub reader_store: ReaderStore,
+    pub shortcut_map: Arc<RwLock<ShortcutMap>>,
+    pub has_dismissable_overlay: Arc<AtomicBool>,
     pub overlay: OverlayState,
     pub cached_toolbar_bookmarks: Vec<Bookmark>,
     pub cached_bookmarks_version: u64,
@@ -106,6 +110,7 @@ impl BrowserWindow {
         mut ctx_pool: ContextPool,
         config: Arc<RwLock<AppConfig>>,
         user_chrome_css: Arc<String>,
+        shortcut_map: Arc<RwLock<ShortcutMap>>,
         proxy: EventLoopProxy<AppEvent>,
     ) -> Result<Self> {
         let title = if is_private {
@@ -139,6 +144,7 @@ impl BrowserWindow {
             &mut ctx_pool,
             config.clone(),
             user_chrome_css,
+            shortcut_map.clone(),
             proxy,
         )?;
 
@@ -160,6 +166,8 @@ impl BrowserWindow {
             is_private,
             ctx_pool,
             reader_store: ReaderStore::new(),
+            shortcut_map,
+            has_dismissable_overlay: Arc::new(AtomicBool::new(false)),
             overlay: OverlayState::default(),
             cached_toolbar_bookmarks: Vec::new(),
             cached_bookmarks_version: 0,
@@ -221,6 +229,7 @@ impl BrowserWindow {
             self.overlay.modal_open = false;
             self.overlay.dropdown_height = 0;
             self.overlay.find_bar_open = false;
+            self.sync_overlay_flag();
             self.was_maximized_before_fs = self.window.is_maximized();
             if self.was_maximized_before_fs {
                 self.window.set_maximized(false);
@@ -236,6 +245,18 @@ impl BrowserWindow {
         }
         self.last_maximized = self.window.is_maximized();
         self.relayout(config);
+    }
+
+    pub fn sync_overlay_flag(&self) {
+        self.has_dismissable_overlay.store(
+            self.overlay.modal_open || self.overlay.find_bar_open,
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn focus_chrome(&self) {
+        self.window.set_focus();
+        let _ = self.chrome_webview.focus();
     }
 
     /// Computes exact content WebView bounds in logical pixels, accounting for layout and overlays.
@@ -452,6 +473,8 @@ impl BrowserWindow {
             config,
             nav_policy,
             user_content_css,
+            self.shortcut_map.clone(),
+            self.has_dismissable_overlay.clone(),
             proxy,
         )?;
 
@@ -511,6 +534,8 @@ impl BrowserWindow {
                 config,
                 nav_policy,
                 user_content_css,
+                self.shortcut_map.clone(),
+                self.has_dismissable_overlay.clone(),
                 proxy,
             )?;
             let _ = wv.zoom(tab.zoom_level);
@@ -575,6 +600,8 @@ impl BrowserWindow {
                     config.clone(),
                     nav_policy,
                     user_content_css,
+                    self.shortcut_map.clone(),
+                    self.has_dismissable_overlay.clone(),
                     proxy,
                 )?;
                 let _ = wv.zoom(tab.zoom_level);

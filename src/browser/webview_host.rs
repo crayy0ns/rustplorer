@@ -3,10 +3,12 @@ use crate::browser::events::AppEvent;
 use crate::browser::protocol::{handle_rustplorer_protocol, resolve_about_to_protocol, INJECT_PAGE_JS};
 use crate::config::AppConfig;
 use crate::core::adblock::AdBlocker;
+use crate::core::shortcuts::ShortcutMap;
 use crate::core::tabs::{GroupId, TabId};
 use crate::error::{BrowserError, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use tao::event_loop::EventLoopProxy;
 use tao::window::{Window, WindowId};
@@ -20,7 +22,11 @@ use tao::platform::unix::WindowExtUnix;
 #[cfg(target_os = "linux")]
 use wry::WebViewBuilderExtUnix;
 #[cfg(target_os = "windows")]
-use webview2_com::ContainsFullScreenElementChangedEventHandler;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+};
+#[cfg(target_os = "windows")]
+use webview2_com::{AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler};
 #[cfg(target_os = "windows")]
 use wry::{MemoryUsageLevel, WebViewBuilderExtWindows, WebViewExtWindows};
 
@@ -208,12 +214,14 @@ fn prepare_chrome_builder<'a>(
 }
 
 /// Builds the full-window Chrome UI WebView.
+#[allow(clippy::too_many_arguments)]
 pub fn build_chrome_webview(
     window: &Window,
     window_id: WindowId,
     ctx_pool: &mut ContextPool,
     config: Arc<RwLock<AppConfig>>,
     user_chrome_css: Arc<String>,
+    shortcut_map: Arc<RwLock<ShortcutMap>>,
     proxy: EventLoopProxy<AppEvent>,
 ) -> Result<WebView> {
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -230,11 +238,12 @@ pub fn build_chrome_webview(
         Some(bounds),
         &config,
         &user_chrome_css,
-        proxy,
+        proxy.clone(),
     );
 
     let wv = build_child_platform(builder, window)?;
     set_webview_low_memory(&wv, true);
+    attach_native_accelerator_handler(&wv, window_id, shortcut_map, None, proxy);
     Ok(wv)
 }
 
@@ -291,6 +300,8 @@ pub fn build_tab_webview(
     config: Arc<RwLock<AppConfig>>,
     nav_policy: Arc<RwLock<NavPolicy>>,
     user_content_css: &str,
+    shortcut_map: Arc<RwLock<ShortcutMap>>,
+    dismiss_overlay: Arc<AtomicBool>,
     proxy: EventLoopProxy<AppEvent>,
 ) -> Result<WebView> {
     let resolved_url = resolve_about_to_protocol(initial_url);
@@ -466,8 +477,104 @@ pub fn build_tab_webview(
     }
 
     let wv = build_child_platform(builder, window)?;
-    attach_native_fullscreen_handler(&wv, window_id, proxy);
+    attach_native_fullscreen_handler(&wv, window_id, proxy.clone());
+    attach_native_accelerator_handler(
+        &wv,
+        window_id,
+        shortcut_map,
+        Some(dismiss_overlay),
+        proxy,
+    );
     Ok(wv)
+}
+
+#[cfg(target_os = "windows")]
+fn attach_native_accelerator_handler(
+    wv: &WebView,
+    window_id: WindowId,
+    shortcut_map: Arc<RwLock<ShortcutMap>>,
+    dismiss_overlay: Option<Arc<AtomicBool>>,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetKeyState(n_virt_key: i32) -> i16;
+    }
+    const VK_SHIFT: i32 = 0x10;
+    const VK_CONTROL: i32 = 0x11;
+    const VK_MENU: i32 = 0x12;
+    const VK_RCONTROL: i32 = 0xA3;
+    const VK_RMENU: i32 = 0xA5;
+    const VK_ESCAPE: u32 = 0x1B;
+
+    let controller = wv.controller();
+    let mut token = Default::default();
+    unsafe {
+        let _ = controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut kind = Default::default();
+                if args.KeyEventKind(&mut kind).is_err()
+                    || (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                        && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)
+                {
+                    return Ok(());
+                }
+                let mut status = Default::default();
+                if args.PhysicalKeyStatus(&mut status).is_err() || status.WasKeyDown.as_bool() {
+                    return Ok(());
+                }
+                let mut vk: u32 = 0;
+                if args.VirtualKey(&mut vk).is_err() {
+                    return Ok(());
+                }
+
+                let ctrl = GetKeyState(VK_CONTROL) < 0;
+                let shift = GetKeyState(VK_SHIFT) < 0;
+                let alt = GetKeyState(VK_MENU) < 0;
+                let ralt = GetKeyState(VK_RMENU) < 0;
+                let rctrl = GetKeyState(VK_RCONTROL) < 0;
+
+                if vk == VK_ESCAPE && !ctrl && !shift && !alt {
+                    if let Some(ref flag) = dismiss_overlay {
+                        if flag.load(Ordering::Relaxed) {
+                            let _ = args.SetHandled(true);
+                            let _ = proxy.send_event(AppEvent::DismissOverlays { window_id });
+                            return Ok(());
+                        }
+                    }
+                }
+
+                // Do not hijack AltGr+<key> (Windows synthesizes Ctrl+Alt with Right Alt)
+                if ctrl && alt && ralt && !rctrl {
+                    return Ok(());
+                }
+
+                let matched = shortcut_map
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .match_vk(ctrl, shift, alt, vk);
+                if let Some(action) = matched {
+                    let _ = args.SetHandled(true);
+                    let _ = proxy.send_event(AppEvent::ShortcutTriggered { window_id, action });
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_native_accelerator_handler(
+    _wv: &WebView,
+    _window_id: WindowId,
+    _shortcut_map: Arc<RwLock<ShortcutMap>>,
+    _dismiss_overlay: Option<Arc<AtomicBool>>,
+    _proxy: EventLoopProxy<AppEvent>,
+) {
 }
 
 #[cfg(target_os = "windows")]

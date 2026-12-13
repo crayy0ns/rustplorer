@@ -115,7 +115,7 @@ pub fn run_browser() -> Result<()> {
     let cached_bookmarked_urls: HashSet<String> =
         all_bookmarks.into_iter().map(|b| b.url).collect();
 
-    let shortcut_map = ShortcutMap::from_config(&initial_config.shortcuts);
+    let shortcut_map = Arc::new(RwLock::new(ShortcutMap::from_config(&initial_config.shortcuts)));
     let config = Arc::new(RwLock::new(initial_config));
     let mut app = BrowserApp {
         paths,
@@ -180,7 +180,7 @@ struct BrowserApp {
     downloads: DownloadManager,
     windows: HashMap<WindowId, BrowserWindow>,
     modifiers: HashMap<WindowId, ModifiersState>,
-    shortcut_map: ShortcutMap,
+    shortcut_map: Arc<RwLock<ShortcutMap>>,
     cached_toolbar_bookmarks: Vec<Bookmark>,
     cached_bookmarked_urls: HashSet<String>,
     bookmarks_version: u64,
@@ -215,6 +215,7 @@ impl BrowserApp {
             ctx_pool,
             self.config.clone(),
             self.user_chrome_css.clone(),
+            self.shortcut_map.clone(),
             self.proxy.clone(),
         )?;
 
@@ -285,6 +286,8 @@ impl BrowserApp {
                                 self.config.clone(),
                                 self.nav_policy.clone(),
                                 &self.user_content_css,
+                                self.shortcut_map.clone(),
+                                win.has_dismissable_overlay.clone(),
                                 self.proxy.clone(),
                             ) {
                                 let is_active = win.tabs.active_tab_id.as_deref() == Some(&tab.id);
@@ -340,6 +343,7 @@ impl BrowserApp {
             pool,
             self.config.clone(),
             self.user_chrome_css.clone(),
+            self.shortcut_map.clone(),
             self.proxy.clone(),
         ) {
             Ok(mut win) => {
@@ -454,7 +458,27 @@ impl BrowserApp {
                     if key_ev.state == ElementState::Pressed && !key_ev.repeat =>
                 {
                     let mods = self.modifiers.get(&window_id).copied().unwrap_or_default();
-                    if let Some(action) = self.shortcut_map.match_tao(mods, key_ev.physical_key) {
+                    if key_ev.physical_key == tao::keyboard::KeyCode::Escape
+                        && !mods.control_key()
+                        && !mods.shift_key()
+                        && !mods.alt_key()
+                        && !mods.super_key()
+                    {
+                        if let Some(win) = self.windows.get(&window_id) {
+                            if win.overlay.modal_open || win.overlay.find_bar_open {
+                                let _ = win.chrome_webview.evaluate_script(
+                                    "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));",
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    let matched = self
+                        .shortcut_map
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .match_tao(mods, key_ev.physical_key);
+                    if let Some(action) = matched {
                         self.execute_shortcut(window_id, action, target);
                     }
                 }
@@ -769,7 +793,8 @@ impl BrowserApp {
                         // Sync AppConfig, ShortcutMap & NavPolicy if saved from internal page
                         let mut cfg_guard = self.config.write().unwrap_or_else(|e| e.into_inner());
                         *cfg_guard = config.clone();
-                        self.shortcut_map = ShortcutMap::from_config(&config.shortcuts);
+                        *self.shortcut_map.write().unwrap_or_else(|e| e.into_inner()) =
+                            ShortcutMap::from_config(&config.shortcuts);
                         let mut pol = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
                         pol.adblock_enabled = config.privacy.adblock_enabled;
                         pol.https_only = config.privacy.https_only;
@@ -780,6 +805,17 @@ impl BrowserApp {
                         if kind == "noop" {
                             return;
                         }
+                    }
+                    if matches!(
+                        *event,
+                        HostEvent::FocusOmnibox
+                            | HostEvent::OpenCommandPalette
+                            | HostEvent::OpenFindBar
+                            | HostEvent::OpenQuickTabSearch
+                            | HostEvent::OpenBookmarkPopover
+                            | HostEvent::OpenModal { .. }
+                    ) {
+                        win.focus_chrome();
                     }
                     win.push_host_event(tab_id.as_deref(), &event);
                 }
@@ -973,6 +1009,18 @@ impl BrowserApp {
                 self.downloads
                     .start_managed_download(url, dl_dir, Some(id), is_priv);
             }
+            AppEvent::ShortcutTriggered { window_id, action } => {
+                self.execute_shortcut(window_id, action, target);
+            }
+            AppEvent::DismissOverlays { window_id } => {
+                if let Some(win) = self.windows.get(&window_id) {
+                    if win.overlay.modal_open || win.overlay.find_bar_open {
+                        let _ = win.chrome_webview.evaluate_script(
+                            "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));",
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1011,7 +1059,8 @@ impl BrowserApp {
             };
             if handled {
                 if is_config_mutation {
-                    self.shortcut_map = ShortcutMap::from_config(&cfg_guard.shortcuts);
+                    *self.shortcut_map.write().unwrap_or_else(|e| e.into_inner()) =
+                        ShortcutMap::from_config(&cfg_guard.shortcuts);
                     let mut pol = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
                     pol.adblock_enabled = cfg_guard.privacy.adblock_enabled;
                     pol.https_only = cfg_guard.privacy.https_only;
@@ -1095,6 +1144,7 @@ impl BrowserApp {
                 match action.as_str() {
                     "command_palette" => {
                         if let Some(win) = self.windows.get(&window_id) {
+                            win.focus_chrome();
                             win.push_host_event(None, &HostEvent::OpenCommandPalette);
                         }
                     }
@@ -1227,7 +1277,12 @@ impl BrowserApp {
                         target,
                     ),
                     "find_in_page" => {
-                        if let Some(win) = self.windows.get(&window_id) {
+                        if let Some(win) = self.windows.get_mut(&window_id) {
+                            win.overlay.find_bar_open = true;
+                            win.sync_overlay_flag();
+                            let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+                            win.relayout(&cfg);
+                            win.focus_chrome();
                             win.push_host_event(None, &HostEvent::OpenFindBar);
                         }
                     }
@@ -1245,6 +1300,7 @@ impl BrowserApp {
                     ),
                     "clear_data" => {
                         if let Some(win) = self.windows.get(&window_id) {
+                            win.focus_chrome();
                             win.push_host_event(
                                 None,
                                 &HostEvent::OpenModal {
@@ -1255,6 +1311,7 @@ impl BrowserApp {
                     }
                     "groups" => {
                         if let Some(win) = self.windows.get(&window_id) {
+                            win.focus_chrome();
                             win.push_host_event(
                                 None,
                                 &HostEvent::OpenModal {
@@ -1440,6 +1497,8 @@ impl BrowserApp {
                                 self.config.clone(),
                                 self.nav_policy.clone(),
                                 &self.user_content_css,
+                                self.shortcut_map.clone(),
+                                win.has_dismissable_overlay.clone(),
                                 self.proxy.clone(),
                             ) {
                                 let _ = wv.zoom(tab.zoom_level);
@@ -1959,6 +2018,7 @@ impl BrowserApp {
             ChromeCommand::CloseFindBar => {
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.overlay.find_bar_open = false;
+                    win.sync_overlay_flag();
                     let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                     win.relayout(&cfg);
                     if let Some(wv) = win.active_webview() {
@@ -1982,6 +2042,7 @@ impl BrowserApp {
                 if mode == "region" && region.is_none() {
                     if let Some(win) = self.windows.get_mut(&window_id) {
                         win.overlay.modal_open = false;
+                        win.sync_overlay_flag();
                         let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                         win.relayout(&cfg);
                         if let Some(wv) = win.active_webview() {
@@ -2049,6 +2110,7 @@ impl BrowserApp {
                         win.overlay.dropdown_height = dropdown_height;
                         win.overlay.find_bar_open = find_bar_open;
                         win.overlay.right_overlay_width = right_overlay_width;
+                        win.sync_overlay_flag();
                         let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                         win.relayout(&cfg);
                     }
@@ -2298,7 +2360,12 @@ impl BrowserApp {
                 alt,
                 key,
             } => {
-                if let Some(action) = self.shortcut_map.match_js(ctrl, shift, alt, &key) {
+                let matched = self
+                    .shortcut_map
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .match_js(ctrl, shift, alt, &key);
+                if let Some(action) = matched {
                     self.execute_shortcut(window_id, action, target);
                 }
             }
@@ -2625,6 +2692,7 @@ impl BrowserApp {
             }
             ShortcutAction::QuickTabSearch => {
                 if let Some(win) = self.windows.get(&window_id) {
+                    win.focus_chrome();
                     win.push_host_event(None, &HostEvent::OpenQuickTabSearch);
                 }
             }
@@ -2632,6 +2700,7 @@ impl BrowserApp {
             ShortcutAction::NewPrivateWindow => self.open_new_window(target, true),
             ShortcutAction::FocusOmnibox => {
                 if let Some(win) = self.windows.get(&window_id) {
+                    win.focus_chrome();
                     win.push_host_event(None, &HostEvent::FocusOmnibox);
                 }
             }
@@ -2663,13 +2732,16 @@ impl BrowserApp {
             ShortcutAction::FindInPage => {
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.overlay.find_bar_open = true;
+                    win.sync_overlay_flag();
                     let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
                     win.relayout(&cfg);
+                    win.focus_chrome();
                     win.push_host_event(None, &HostEvent::OpenFindBar);
                 }
             }
             ShortcutAction::BookmarkPage => {
                 if let Some(win) = self.windows.get(&window_id) {
+                    win.focus_chrome();
                     win.push_host_event(None, &HostEvent::OpenBookmarkPopover);
                 }
             }
@@ -2762,6 +2834,7 @@ impl BrowserApp {
             }
             ShortcutAction::CommandPalette => {
                 if let Some(win) = self.windows.get(&window_id) {
+                    win.focus_chrome();
                     win.push_host_event(None, &HostEvent::OpenCommandPalette);
                 }
             }
