@@ -88,8 +88,12 @@
 
   function applyTheme() {
     if (!state) return;
+    const themeCls = `theme-${state.theme || "dark"}`;
+    document.documentElement.classList.remove("theme-dark", "theme-light", "theme-system");
+    document.documentElement.classList.add(themeCls);
+    document.documentElement.classList.toggle("is-private", !!state.is_private);
     document.body.classList.remove("theme-dark", "theme-light", "theme-system");
-    document.body.classList.add(`theme-${state.theme || "dark"}`);
+    document.body.classList.add(themeCls);
     document.body.classList.toggle("is-private", !!state.is_private);
     document.body.classList.toggle("is-maximized", !!state.is_maximized);
     document.body.classList.toggle("is-fullscreen", !!state.is_fullscreen);

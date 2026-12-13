@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <title>Rustplorer Popup</title>
-  <link rel="stylesheet" href="rustplorer://chrome/theme.css" />
+  <link rel="stylesheet" href="theme.css" />
   <style>
     :root {
       color-scheme: dark;
@@ -18,7 +18,7 @@
       --danger-fg: #ff8a8a;
       --accent: var(--rp-accent, #ff7139);
     }
-    body.theme-light {
+    :root.theme-light, body.theme-light {
       color-scheme: light;
       --bg: #ffffff;
       --bg-hover: rgba(0, 0, 0, 0.06);
@@ -31,7 +31,7 @@
       --danger-fg: #dc2626;
     }
     @media (prefers-color-scheme: light) {
-      body.theme-system {
+      :root.theme-system, body.theme-system {
         color-scheme: light;
         --bg: #ffffff;
         --bg-hover: rgba(0, 0, 0, 0.06);
@@ -134,8 +134,13 @@
   <script>
     (() => {
       const m = getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode").trim().replace(/['"]/g, "");
-      if (m === "light") document.body.classList.add("theme-light");
-      else if (m === "system") document.body.classList.add("theme-system");
+      if (m === "light") {
+        document.documentElement.classList.add("theme-light");
+        document.body.classList.add("theme-light");
+      } else if (m === "system") {
+        document.documentElement.classList.add("theme-system");
+        document.body.classList.add("theme-system");
+      }
     })();
   </script>
   <div class="menu-shell" id="popup-list" role="menu"></div>
