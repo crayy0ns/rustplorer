@@ -465,7 +465,7 @@ fn test_ipc_privilege_separation_and_safe_links() {
         downloads: true,
     };
     let save_cfg = ChromeCommand::SaveConfig {
-        config: AppConfig::default(),
+        config: Box::new(AppConfig::default()),
     };
     assert!(!is_command_allowed_from_content(&open_dl, false));
     assert!(!is_command_allowed_from_content(&get_hist, false));

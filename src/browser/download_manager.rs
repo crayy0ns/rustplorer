@@ -236,7 +236,7 @@ impl DownloadManager {
             by_id.insert(id.clone(), active.record.clone());
         }
         let mut list: Vec<DownloadRecord> = by_id.into_values().collect();
-        list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        list.sort_by_key(|a| std::cmp::Reverse(a.started_at));
         list
     }
 }
@@ -293,7 +293,7 @@ async fn stream_download(
 
 pub fn derive_filename_from_url(url_str: &str) -> String {
     if let Ok(u) = url::Url::parse(url_str) {
-        if let Some(seg) = u.path_segments().and_then(|s| s.last()) {
+        if let Some(seg) = u.path_segments().and_then(|mut s| s.next_back()) {
             if !seg.trim().is_empty() {
                 return seg.to_string();
             }

@@ -407,7 +407,7 @@ impl StorageService {
                     }
                 }
             })
-            .map_err(|e| BrowserError::Io(e))?;
+            .map_err(BrowserError::Io)?;
 
         Ok(StorageHandle {
             service: Self { tx },

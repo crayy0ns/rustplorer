@@ -9,6 +9,7 @@ use tracing::warn;
 
 /// Dispatches internal-page (`about:*`) commands without blocking the UI event loop.
 /// Results are sent back to the target window/tab via the `send_event` callback.
+#[allow(clippy::too_many_arguments)]
 pub fn handle_internal_command(
     cmd: ChromeCommand,
     window_id: WindowId,
@@ -31,7 +32,7 @@ pub fn handle_internal_command(
             true
         }
         ChromeCommand::SaveConfig { config: new_cfg } => {
-            *config = new_cfg.clone();
+            *config = *new_cfg;
             if let Err(e) = config.save(config_path) {
                 warn!("Failed to save config.toml: {e}");
                 send_to_window(

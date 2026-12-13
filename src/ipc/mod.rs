@@ -197,6 +197,12 @@ pub enum ChromeCommand {
     MenuAction {
         action: String,
     },
+    OpenFloatingMenu {
+        x: f64,
+        y: f64,
+        width: f64,
+        items: Vec<FloatingMenuItem>,
+    },
     WindowDrag,
     WindowMinimize,
     WindowToggleMaximize,
@@ -208,7 +214,7 @@ pub enum ChromeCommand {
     // Internal about: pages
     GetConfig,
     SaveConfig {
-        config: AppConfig,
+        config: Box<AppConfig>,
     },
     GetNewTabData,
     AddSpeedDial {
@@ -450,6 +456,22 @@ pub struct ChromeStateSnapshot {
     pub live_process_count: usize,
     pub lazy_background_tabs: bool,
     pub is_fullscreen: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FloatingMenuItem {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub kbd: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub danger: bool,
+    #[serde(default)]
+    pub separator: bool,
+    #[serde(default)]
+    pub payload: Option<serde_json::Value>,
 }
 
 /// Events pushed from Rust host to the chrome WebView or internal `about:` pages.

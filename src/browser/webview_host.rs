@@ -20,6 +20,8 @@ use tao::platform::unix::WindowExtUnix;
 #[cfg(target_os = "linux")]
 use wry::WebViewBuilderExtUnix;
 #[cfg(target_os = "windows")]
+use webview2_com::ContainsFullScreenElementChangedEventHandler;
+#[cfg(target_os = "windows")]
 use wry::{MemoryUsageLevel, WebViewBuilderExtWindows, WebViewExtWindows};
 
 /// Shared synchronous policy read inside `wry` navigation handlers.
@@ -232,25 +234,32 @@ pub fn build_chrome_webview(
     Ok(wv)
 }
 
-/// Builds a native root WebView inside the borderless floating App Menu popup window.
-pub fn build_menu_popup_webview(
+/// Builds a native root WebView inside a borderless floating popup window (`menu.html` or `popup.html`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_popup_webview(
     popup_window: &Window,
     parent_window_id: WindowId,
+    url: &str,
+    init_script: Option<String>,
     ctx_pool: &mut ContextPool,
     config: &Arc<RwLock<AppConfig>>,
     user_chrome_css: &Arc<String>,
     proxy: EventLoopProxy<AppEvent>,
 ) -> Result<WebView> {
     let ctx = ctx_pool.context_for_group(None, false);
-    let builder = prepare_chrome_builder(
+    let mut builder = prepare_chrome_builder(
         ctx,
         parent_window_id,
-        "rustplorer://chrome/menu.html",
+        url,
         None,
         config,
         user_chrome_css,
         proxy,
-    );
+    )
+    .with_background_color((26, 26, 33, 255));
+    if let Some(script) = init_script {
+        builder = builder.with_initialization_script(&script);
+    }
     builder
         .build(popup_window)
         .map_err(|e| BrowserError::WebView(e.to_string()))
@@ -446,7 +455,48 @@ pub fn build_tab_webview(
         builder = builder.with_incognito(true);
     }
 
-    build_child_platform(builder, window)
+    let wv = build_child_platform(builder, window)?;
+    attach_native_fullscreen_handler(&wv, window_id, proxy);
+    Ok(wv)
+}
+
+#[cfg(target_os = "windows")]
+fn attach_native_fullscreen_handler(
+    wv: &WebView,
+    window_id: WindowId,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    let controller = wv.controller();
+    unsafe {
+        if let Ok(webview) = controller.CoreWebView2() {
+            let mut token = Default::default();
+            let _ = webview.add_ContainsFullScreenElementChanged(
+                &ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                    move |sender, _| {
+                        if let Some(core) = sender {
+                            let mut is_fs = Default::default();
+                            if core.ContainsFullScreenElement(&mut is_fs).is_ok() {
+                                let _ = proxy.send_event(AppEvent::PageFullscreen {
+                                    window_id,
+                                    active: is_fs.as_bool(),
+                                });
+                            }
+                        }
+                        Ok(())
+                    },
+                )),
+                &mut token,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_native_fullscreen_handler(
+    _wv: &WebView,
+    _window_id: WindowId,
+    _proxy: EventLoopProxy<AppEvent>,
+) {
 }
 
 fn build_child_platform(builder: WebViewBuilder<'_>, window: &Window) -> Result<WebView> {

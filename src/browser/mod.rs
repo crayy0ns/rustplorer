@@ -412,16 +412,16 @@ impl BrowserApp {
                 WindowEvent::ModifiersChanged(mods) => {
                     self.modifiers.insert(window_id, mods);
                 }
-                WindowEvent::KeyboardInput { event: key_ev, .. } => {
-                    if key_ev.state == ElementState::Pressed && !key_ev.repeat {
-                        let mods = self.modifiers.get(&window_id).copied().unwrap_or_default();
-                        let map = {
-                            let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
-                            ShortcutMap::from_config(&cfg.shortcuts)
-                        };
-                        if let Some(action) = map.match_tao(mods, key_ev.physical_key) {
-                            self.execute_shortcut(window_id, action, target);
-                        }
+                WindowEvent::KeyboardInput { event: key_ev, .. }
+                    if key_ev.state == ElementState::Pressed && !key_ev.repeat =>
+                {
+                    let mods = self.modifiers.get(&window_id).copied().unwrap_or_default();
+                    let map = {
+                        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+                        ShortcutMap::from_config(&cfg.shortcuts)
+                    };
+                    if let Some(action) = map.match_tao(mods, key_ev.physical_key) {
+                        self.execute_shortcut(window_id, action, target);
                     }
                 }
                 _ => {}
@@ -681,9 +681,9 @@ impl BrowserApp {
                                 let _ = proxy.send_event(AppEvent::PushHostEvent {
                                     window_id: wid,
                                     tab_id: None,
-                                    event: HostEvent::DownloadsData {
+                                    event: Box::new(HostEvent::DownloadsData {
                                         downloads: persisted.clone(),
-                                    },
+                                    }),
                                 });
                             }
                         }
@@ -696,7 +696,7 @@ impl BrowserApp {
                 event,
             } => {
                 if let Some(win) = self.windows.get(&window_id) {
-                    if let HostEvent::ConfigData { ref config } = event {
+                    if let HostEvent::ConfigData { ref config } = *event {
                         // Sync AppConfig & NavPolicy if saved from internal page
                         let mut cfg_guard = self.config.write().unwrap_or_else(|e| e.into_inner());
                         *cfg_guard = config.clone();
@@ -706,7 +706,7 @@ impl BrowserApp {
                         pol.downloads_dir = PathBuf::from(&config.downloads.directory);
                         win.relayout(config);
                     }
-                    if let HostEvent::Toast { ref kind, .. } = event {
+                    if let HostEvent::Toast { ref kind, .. } = *event {
                         if kind == "noop" {
                             return;
                         }
@@ -756,6 +756,13 @@ impl BrowserApp {
                         process_count: stats.process_count,
                     });
                 });
+            }
+            AppEvent::PageFullscreen { window_id, active } => {
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.set_fullscreen(active, &cfg);
+                }
+                self.sync_window(window_id);
             }
             AppEvent::MemoryStatsUpdated {
                 total_mb,
@@ -852,7 +859,7 @@ impl BrowserApp {
                         let _ = proxy.send_event(AppEvent::PushHostEvent {
                             window_id: wid,
                             tab_id: tid,
-                            event: ev,
+                            event: Box::new(ev),
                         });
                     },
                 )
@@ -871,6 +878,25 @@ impl BrowserApp {
                 drop(cfg_guard);
                 self.sync_window(window_id);
                 return;
+            }
+        }
+
+        if !matches!(
+            cmd,
+            ChromeCommand::ToggleAppMenu
+                | ChromeCommand::OpenFloatingMenu { .. }
+                | ChromeCommand::RequestStateSync
+                | ChromeCommand::SetCompactReveal { .. }
+                | ChromeCommand::PageMeta { .. }
+                | ChromeCommand::PageSpaNav { .. }
+                | ChromeCommand::PageBlockedIncrement { .. }
+                | ChromeCommand::PageFindResult { .. }
+                | ChromeCommand::PageReaderExtracted { .. }
+                | ChromeCommand::PageToast { .. }
+                | ChromeCommand::PageFullscreen { .. }
+        ) {
+            if let Some(win) = self.windows.get_mut(&window_id) {
+                win.close_menu_popup();
             }
         }
 
@@ -895,6 +921,14 @@ impl BrowserApp {
                     if let Some(win) = self.windows.get_mut(&window_id) {
                         win.open_menu_popup(target, &cfg, &css, proxy);
                     }
+                }
+            }
+            ChromeCommand::OpenFloatingMenu { x, y, width, items } => {
+                let cfg = self.config.clone();
+                let css = self.user_chrome_css.clone();
+                let proxy = self.proxy.clone();
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.open_floating_menu(x, y, width, &items, target, &cfg, &css, proxy);
                 }
             }
             ChromeCommand::CloseAppMenu => {
@@ -1427,7 +1461,7 @@ impl BrowserApp {
                         let _ = proxy.send_event(AppEvent::PushHostEvent {
                             window_id,
                             tab_id: None,
-                            event: HostEvent::AutocompleteResults { query, items },
+                            event: Box::new(HostEvent::AutocompleteResults { query, items }),
                         });
                     },
                 );
@@ -1832,13 +1866,13 @@ impl BrowserApp {
                     let _ = proxy.send_event(AppEvent::PushHostEvent {
                         window_id,
                         tab_id: None,
-                        event: HostEvent::Toast {
+                        event: Box::new(HostEvent::Toast {
                             message: format!(
                                 "RAM Freed: {} MB -> {} MB ({slept_count} tab(s) slept)",
                                 before.total_mb, after.total_mb
                             ),
                             kind: "success".into(),
-                        },
+                        }),
                     });
                 });
                 self.sync_window(window_id);
@@ -2196,15 +2230,15 @@ impl BrowserApp {
                             let _ = proxy.send_event(AppEvent::PushHostEvent {
                                 window_id,
                                 tab_id: None,
-                                event: HostEvent::NotesData { notes },
+                                event: Box::new(HostEvent::NotesData { notes }),
                             });
                             let _ = proxy.send_event(AppEvent::PushHostEvent {
                                 window_id,
                                 tab_id: None,
-                                event: HostEvent::Toast {
+                                event: Box::new(HostEvent::Toast {
                                     message: "Note saved".into(),
                                     kind: "success".into(),
-                                },
+                                }),
                             });
                         }
                     },
@@ -2222,7 +2256,7 @@ impl BrowserApp {
                             let _ = proxy.send_event(AppEvent::PushHostEvent {
                                 window_id,
                                 tab_id: None,
-                                event: HostEvent::NotesData { notes },
+                                event: Box::new(HostEvent::NotesData { notes }),
                             });
                         }
                     },
@@ -2716,7 +2750,7 @@ impl BrowserApp {
                     let _ = proxy.send_event(AppEvent::PushHostEvent {
                         window_id,
                         tab_id: None,
-                        event: HostEvent::NotesData { notes },
+                        event: Box::new(HostEvent::NotesData { notes }),
                     });
                 }
             },
@@ -2911,32 +2945,32 @@ impl BrowserApp {
                     let _ = proxy.send_event(AppEvent::PushHostEvent {
                         window_id,
                         tab_id: None,
-                        event: HostEvent::ScreenshotDone {
+                        event: Box::new(HostEvent::ScreenshotDone {
                             result: ScreenshotResult {
                                 saved_path,
                                 copied_to_clipboard: copied,
                                 width: w,
                                 height: h,
                             },
-                        },
+                        }),
                     });
                     let _ = proxy.send_event(AppEvent::PushHostEvent {
                         window_id,
                         tab_id: None,
-                        event: HostEvent::Toast {
+                        event: Box::new(HostEvent::Toast {
                             message: msg,
                             kind: "success".into(),
-                        },
+                        }),
                     });
                 }
                 Err(e) => {
                     let _ = proxy.send_event(AppEvent::PushHostEvent {
                         window_id,
                         tab_id: None,
-                        event: HostEvent::Toast {
+                        event: Box::new(HostEvent::Toast {
                             message: format!("Screenshot failed: {e}"),
                             kind: "error".into(),
-                        },
+                        }),
                     });
                 }
             }

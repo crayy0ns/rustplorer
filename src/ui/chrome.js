@@ -17,6 +17,7 @@
   let knownTabIds = new Set();
   let initialRenderDone = false;
   let lastActiveTabId = null;
+  let lastTabRenderSig = "";
   let notesData = [];
   let activeNoteId = null;
   let paletteItems = [];
@@ -309,6 +310,17 @@
 
   function renderTabs() {
     if (!state) return;
+    const tabSig = JSON.stringify([
+      state.tab_layout,
+      state.active_workspace,
+      state.active_tab_id,
+      state.split_tab_id,
+      state.tabs,
+      state.groups,
+    ]);
+    if (tabSig === lastTabRenderSig) return;
+    lastTabRenderSig = tabSig;
+
     const horiz = $("tabs-scroll-container");
     const vert = $("tabs-vertical-container");
     const prevScroll = horiz.scrollLeft;
@@ -610,102 +622,98 @@
   }
 
   function openTabContextMenu(x, y, tab) {
-    const menu = $("tab-context-menu");
-    menu.innerHTML = "";
-    const add = (label, fn) => {
-      const b = document.createElement("button");
-      b.className = "menu-item";
-      b.textContent = label;
-      b.addEventListener("click", () => {
-        menu.classList.add("hidden");
-        modalOpen = false;
-        syncOverlay();
-        fn();
-      });
-      menu.appendChild(b);
-    };
-    add(tab.is_pinned ? "Unpin Tab" : "Pin Tab", () =>
-      send({ cmd: "toggle_pin_tab", tab_id: tab.id })
-    );
-    add("Duplicate Tab", () => send({ cmd: "duplicate_tab", tab_id: tab.id }));
-    add(tab.is_muted ? "Unmute Tab" : "Mute Tab", () =>
-      send({ cmd: "toggle_mute_tab", tab_id: tab.id })
-    );
+    const items = [
+      {
+        label: tab.is_pinned ? "Unpin Tab" : "Pin Tab",
+        payload: { cmd: "toggle_pin_tab", tab_id: tab.id },
+      },
+      {
+        label: "Duplicate Tab",
+        payload: { cmd: "duplicate_tab", tab_id: tab.id },
+      },
+      {
+        label: tab.is_muted ? "Unmute Tab" : "Mute Tab",
+        payload: { cmd: "toggle_mute_tab", tab_id: tab.id },
+      },
+    ];
     if (state.active_tab_id !== tab.id) {
-      add(
-        state.split_tab_id === tab.id ? "Close from Split View" : "Open in Split View (Side-by-Side)",
-        () => {
-          if (state.split_tab_id === tab.id) send({ cmd: "close_split_view" });
-          else send({ cmd: "toggle_split_view", partner_tab_id: tab.id });
-        }
-      );
-      add("Put Tab to Sleep (Free RAM)", () => send({ cmd: "sleep_tab", tab_id: tab.id }));
+      items.push({
+        label:
+          state.split_tab_id === tab.id
+            ? "Close from Split View"
+            : "Open in Split View (Side-by-Side)",
+        payload:
+          state.split_tab_id === tab.id
+            ? { cmd: "close_split_view" }
+            : { cmd: "toggle_split_view", partner_tab_id: tab.id },
+      });
+      items.push({
+        label: "Put Tab to Sleep (Free RAM)",
+        payload: { cmd: "sleep_tab", tab_id: tab.id },
+      });
     } else if (state.split_tab_id) {
-      add("Swap Split View Panes", () => send({ cmd: "swap_split_panes" }));
-      add("Close Split View", () => send({ cmd: "close_split_view" }));
+      items.push({
+        label: "Swap Split View Panes",
+        payload: { cmd: "swap_split_panes" },
+      });
+      items.push({
+        label: "Close Split View",
+        payload: { cmd: "close_split_view" },
+      });
     }
-
-    const sep = document.createElement("div");
-    sep.className = "menu-sep";
-    menu.appendChild(sep);
-
-    add("Remove from Group", () =>
-      send({ cmd: "assign_tab_group", tab_id: tab.id, group_id: null })
-    );
-    (state.groups || []).forEach((g) => {
-      add(`Move to "${g.name}"`, () =>
-        send({ cmd: "assign_tab_group", tab_id: tab.id, group_id: g.id })
-      );
+    items.push({ separator: true });
+    items.push({
+      label: "Remove from Group",
+      payload: { cmd: "assign_tab_group", tab_id: tab.id, group_id: null },
     });
-    add(`Move to "Goon Corner"`, () =>
-      send({ cmd: "assign_tab_group", tab_id: tab.id, group_id: "goon_corner" })
-    );
-
-    const sep2 = document.createElement("div");
-    sep2.className = "menu-sep";
-    menu.appendChild(sep2);
-    add("Close Tab", () => send({ cmd: "close_tab", tab_id: tab.id }));
-
-    menu.style.left = `${Math.min(x, window.innerWidth - 240)}px`;
-    menu.style.top = `${Math.min(y, window.innerHeight - 320)}px`;
-    menu.classList.remove("hidden");
-    modalOpen = true;
-    syncOverlay();
+    (state.groups || []).forEach((g) => {
+      items.push({
+        label: `Move to "${g.name}"`,
+        color: g.color,
+        payload: { cmd: "assign_tab_group", tab_id: tab.id, group_id: g.id },
+      });
+    });
+    items.push({
+      label: 'Move to "Goon Corner"',
+      color: "#c084fc",
+      payload: { cmd: "assign_tab_group", tab_id: tab.id, group_id: "goon_corner" },
+    });
+    items.push({ separator: true });
+    items.push({
+      label: "Close Tab",
+      kbd: "Ctrl+W",
+      danger: true,
+      payload: { cmd: "close_tab", tab_id: tab.id },
+    });
+    $("tab-context-menu")?.classList.add("hidden");
+    send({ cmd: "open_floating_menu", x, y, width: 250, items });
   }
 
   function openHistoryPopup(btnEl, forward) {
     if (!state || !state.active_history_stack) return;
     const stack = state.active_history_stack;
     const cur = state.active_history_index || 0;
-    const items = [];
+    const entries = [];
     if (forward) {
-      for (let i = cur + 1; i < stack.length; i++) items.push({ i, entry: stack[i] });
+      for (let i = cur + 1; i < stack.length; i++) entries.push({ i, entry: stack[i] });
     } else {
-      for (let i = cur - 1; i >= 0; i--) items.push({ i, entry: stack[i] });
+      for (let i = cur - 1; i >= 0; i--) entries.push({ i, entry: stack[i] });
     }
-    if (items.length === 0) return;
+    if (entries.length === 0) return;
 
-    const popup = $("history-popup");
-    popup.innerHTML = "";
-    items.forEach(({ i, entry }) => {
-      const b = document.createElement("button");
-      b.className = "menu-item";
-      b.textContent = entry.title || entry.url;
-      b.title = entry.url;
-      b.addEventListener("click", () => {
-        popup.classList.add("hidden");
-        modalOpen = false;
-        syncOverlay();
-        send({ cmd: "jump_history", index: i });
-      });
-      popup.appendChild(b);
-    });
+    const items = entries.map(({ i, entry }) => ({
+      label: entry.title || entry.url,
+      payload: { cmd: "jump_history", index: i },
+    }));
     const rect = btnEl.getBoundingClientRect();
-    popup.style.left = `${rect.left}px`;
-    popup.style.top = `${rect.bottom + 4}px`;
-    popup.classList.remove("hidden");
-    modalOpen = true;
-    syncOverlay();
+    $("history-popup")?.classList.add("hidden");
+    send({
+      cmd: "open_floating_menu",
+      x: rect.left,
+      y: rect.bottom + 4,
+      width: 280,
+      items,
+    });
   }
 
   function openBookmarkModal() {
@@ -748,30 +756,35 @@
   }
 
   function openWorkspaceMenu(anchorEl) {
-    const menu = $("workspace-menu");
-    menu.innerHTML = "";
-    const addWs = (label, wsId, color) => {
-      const b = document.createElement("button");
-      b.className = "menu-item";
-      const isCur = (state?.active_workspace || null) === wsId;
-      b.innerHTML = `<span style="display:flex;align-items:center;gap:8px;"><span class="vert-group-dot" style="background:${color}"></span>${escapeHtml(label)}</span>${isCur ? '<span class="kbd">Active</span>' : ""}`;
-      b.addEventListener("click", () => {
-        menu.classList.add("hidden");
-        modalOpen = false;
-        syncOverlay();
-        send({ cmd: "switch_workspace", workspace_id: wsId });
-      });
-      menu.appendChild(b);
-    };
-    addWs("All Spaces", null, "var(--rp-accent)");
-    (state?.groups || []).forEach((g) => addWs(g.name, g.id, g.color));
-    addWs("Goon Corner", "goon_corner", "#c084fc");
+    const items = [
+      {
+        label: "All Spaces",
+        color: "var(--rp-accent)",
+        kbd: (state?.active_workspace || null) === null ? "Active" : "",
+        payload: { cmd: "switch_workspace", workspace_id: null },
+      },
+      ...(state?.groups || []).map((g) => ({
+        label: g.name,
+        color: g.color,
+        kbd: (state?.active_workspace || null) === g.id ? "Active" : "",
+        payload: { cmd: "switch_workspace", workspace_id: g.id },
+      })),
+      {
+        label: "Goon Corner",
+        color: "#c084fc",
+        kbd: (state?.active_workspace || null) === "goon_corner" ? "Active" : "",
+        payload: { cmd: "switch_workspace", workspace_id: "goon_corner" },
+      },
+    ];
     const rect = anchorEl.getBoundingClientRect();
-    menu.style.left = `${rect.left}px`;
-    menu.style.top = `${rect.bottom + 4}px`;
-    menu.classList.remove("hidden");
-    modalOpen = true;
-    syncOverlay();
+    $("workspace-menu")?.classList.add("hidden");
+    send({
+      cmd: "open_floating_menu",
+      x: rect.left,
+      y: rect.bottom + 4,
+      width: 220,
+      items,
+    });
   }
 
   function buildPaletteCatalog() {

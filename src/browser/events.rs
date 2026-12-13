@@ -45,7 +45,7 @@ pub enum AppEvent {
     PushHostEvent {
         window_id: WindowId,
         tab_id: Option<TabId>,
-        event: HostEvent,
+        event: Box<HostEvent>,
     },
     DownloadsUpdated,
     HibernationTick,
@@ -64,6 +64,10 @@ pub enum AppEvent {
         tab_id: TabId,
         zoom_level: f64,
         force_dark: bool,
+    },
+    PageFullscreen {
+        window_id: WindowId,
+        active: bool,
     },
     MemoryStatsUpdated {
         total_mb: usize,

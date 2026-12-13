@@ -1,7 +1,7 @@
 use crate::browser::events::AppEvent;
 use crate::browser::protocol::{protocol_to_display_about, resolve_about_to_protocol};
 use crate::browser::webview_host::{
-    build_chrome_webview, build_menu_popup_webview, build_tab_webview, set_webview_low_memory,
+    build_chrome_webview, build_popup_webview, build_tab_webview, set_webview_low_memory,
     ContextPool, NavPolicy,
 };
 use crate::config::{AppConfig, TabLayout};
@@ -9,7 +9,7 @@ use crate::core::memory::measure_browser_memory;
 use crate::core::reader::ReaderStore;
 use crate::core::tabs::{TabId, TabManager};
 use crate::error::{BrowserError, Result};
-use crate::ipc::{ChromeStateSnapshot, HostEvent};
+use crate::ipc::{ChromeStateSnapshot, FloatingMenuItem, HostEvent};
 use crate::storage::bookmarks::Bookmark;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
@@ -22,7 +22,7 @@ use wry::dpi::{LogicalPosition, LogicalSize as WryLogicalSize};
 use wry::{Rect, WebView};
 
 #[cfg(target_os = "windows")]
-use tao::platform::windows::WindowBuilderExtWindows;
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 
 #[derive(Debug, Clone, Default)]
 pub struct OverlayState {
@@ -94,6 +94,7 @@ impl BrowserWindow {
         let window = builder
             .build(event_loop)
             .map_err(|e| BrowserError::Window(e.to_string()))?;
+        apply_win11_dark_mode(&window);
 
         let window_id = window.id();
         let chrome_webview = build_chrome_webview(
@@ -144,11 +145,15 @@ impl BrowserWindow {
 
     /// Toggles native OS borderless fullscreen (unmaximizing first on Windows) and forces content edge-to-edge.
     pub fn set_fullscreen(&mut self, active: bool, config: &AppConfig) {
+        self.close_menu_popup();
         if self.is_fullscreen == active {
             return;
         }
         self.is_fullscreen = active;
         if active {
+            self.overlay.modal_open = false;
+            self.overlay.dropdown_height = 0;
+            self.overlay.find_bar_open = false;
             self.was_maximized_before_fs = self.window.is_maximized();
             if self.was_maximized_before_fs {
                 self.window.set_maximized(false);
@@ -781,13 +786,7 @@ impl BrowserWindow {
         user_chrome_css: &Arc<String>,
         proxy: EventLoopProxy<AppEvent>,
     ) {
-        self.close_menu_popup();
-
         let scale = self.window.scale_factor();
-        let pos = self
-            .window
-            .inner_position()
-            .unwrap_or_else(|_| tao::dpi::PhysicalPosition::new(0, 0));
         let inner = self.window.inner_size().to_logical::<f64>(scale);
         let win_w = inner.width.max(320.0);
         let win_h = inner.height.max(300.0);
@@ -805,11 +804,93 @@ impl BrowserWindow {
 
         let popup_w = 278.0;
         let popup_h = 620.0_f64.min((win_h - top_bar_h - 12.0).max(260.0));
-        let x = pos.x + ((win_w - popup_w - 8.0) * scale).round() as i32;
-        let y = pos.y + (top_bar_h * scale).round() as i32;
+        let lx = win_w - popup_w - 8.0;
+        let ly = top_bar_h;
+
+        self.spawn_popup_window(
+            event_loop,
+            "Rustplorer Menu",
+            lx,
+            ly,
+            popup_w,
+            popup_h,
+            "rustplorer://chrome/menu.html",
+            None,
+            config,
+            user_chrome_css,
+            proxy,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_floating_menu(
+        &mut self,
+        lx: f64,
+        ly: f64,
+        width: f64,
+        items: &[FloatingMenuItem],
+        event_loop: &EventLoopWindowTarget<AppEvent>,
+        config: &Arc<RwLock<AppConfig>>,
+        user_chrome_css: &Arc<String>,
+        proxy: EventLoopProxy<AppEvent>,
+    ) {
+        let item_count = items.iter().filter(|i| !i.separator).count() as f64;
+        let sep_count = items.iter().filter(|i| i.separator).count() as f64;
+        let popup_h = (16.0 + item_count * 25.5 + sep_count * 7.0).max(44.0);
+        let items_json = serde_json::to_string(items).unwrap_or_else(|_| "[]".into());
+        let init_script = format!("window.__RP_POPUP_ITEMS = {items_json};");
+
+        self.spawn_popup_window(
+            event_loop,
+            "Rustplorer Popup",
+            lx,
+            ly,
+            width,
+            popup_h,
+            "rustplorer://chrome/popup.html",
+            Some(init_script),
+            config,
+            user_chrome_css,
+            proxy,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_popup_window(
+        &mut self,
+        event_loop: &EventLoopWindowTarget<AppEvent>,
+        title: &str,
+        lx: f64,
+        ly: f64,
+        width: f64,
+        height: f64,
+        url: &str,
+        init_script: Option<String>,
+        config: &Arc<RwLock<AppConfig>>,
+        user_chrome_css: &Arc<String>,
+        proxy: EventLoopProxy<AppEvent>,
+    ) {
+        self.close_menu_popup();
+
+        let scale = self.window.scale_factor();
+        let pos = self
+            .window
+            .inner_position()
+            .unwrap_or_else(|_| tao::dpi::PhysicalPosition::new(0, 0));
+        let inner = self.window.inner_size().to_logical::<f64>(scale);
+        let win_w = inner.width.max(320.0);
+        let win_h = inner.height.max(260.0);
+
+        let popup_w = width.clamp(160.0, (win_w - 16.0).max(160.0));
+        let popup_h = height.clamp(48.0, (win_h - 16.0).max(80.0));
+        let clamped_x = lx.clamp(6.0, (win_w - popup_w - 6.0).max(6.0));
+        let clamped_y = ly.clamp(6.0, (win_h - popup_h - 6.0).max(6.0));
+
+        let x = pos.x + (clamped_x * scale).round() as i32;
+        let y = pos.y + (clamped_y * scale).round() as i32;
 
         let mut wb = WindowBuilder::new()
-            .with_title("Rustplorer Menu")
+            .with_title(title)
             .with_decorations(false)
             .with_resizable(false)
             .with_always_on_top(true)
@@ -820,21 +901,33 @@ impl BrowserWindow {
 
         #[cfg(target_os = "windows")]
         {
-            wb = wb.with_skip_taskbar(true).with_undecorated_shadow(true);
+            wb = wb
+                .with_owner_window(self.window.hwnd())
+                .with_undecorated_shadow(false)
+                .with_skip_taskbar(true);
         }
 
         let popup_win = match wb.build(event_loop) {
             Ok(w) => w,
             Err(e) => {
-                warn!("Failed to build menu popup window: {e}");
+                warn!("Failed to build popup window: {e}");
                 return;
             }
         };
+        apply_popup_win32_style(
+            &popup_win,
+            x,
+            y,
+            (popup_w * scale).round() as i32,
+            (popup_h * scale).round() as i32,
+        );
 
         let parent_wid = self.window.id();
-        match build_menu_popup_webview(
+        match build_popup_webview(
             &popup_win,
             parent_wid,
+            url,
+            init_script,
             &mut self.ctx_pool,
             config,
             user_chrome_css,
@@ -847,7 +940,7 @@ impl BrowserWindow {
                 self.menu_popup_opened_at = Some(std::time::Instant::now());
             }
             Err(e) => {
-                warn!("Failed to build menu popup webview: {e}");
+                warn!("Failed to build popup webview: {e}");
             }
         }
     }
@@ -867,6 +960,123 @@ impl BrowserWindow {
         let _ = self.window.drag_resize_window(dir);
     }
 }
+
+#[cfg(target_os = "windows")]
+fn apply_popup_win32_style(window: &Window, x: i32, y: i32, w: i32, h: i32) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+        fn SetWindowLongW(hwnd: isize, index: i32, new_long: i32) -> i32;
+        fn SetWindowPos(
+            hwnd: isize,
+            insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_CAPTION: i32 = 0x00C0_0000;
+    const WS_THICKFRAME: i32 = 0x0004_0000;
+    const WS_BORDER: i32 = 0x0080_0000;
+    const WS_SYSMENU: i32 = 0x0008_0000;
+    const WS_MINIMIZEBOX: i32 = 0x0002_0000;
+    const WS_MAXIMIZEBOX: i32 = 0x0001_0000;
+    const WS_POPUP: i32 = i32::MIN;
+    const WS_EX_WINDOWEDGE: i32 = 0x0000_0100;
+    const WS_EX_DLGMODALFRAME: i32 = 0x0000_0001;
+    const WS_EX_CLIENTEDGE: i32 = 0x0000_0200;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    let hwnd = window.hwnd();
+    let dark: i32 = 1;
+    let round: i32 = 2;
+    let border_color: u32 = 0x0036_2a2a;
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        let next_style = (style
+            & !(WS_CAPTION
+                | WS_THICKFRAME
+                | WS_BORDER
+                | WS_SYSMENU
+                | WS_MINIMIZEBOX
+                | WS_MAXIMIZEBOX))
+            | WS_POPUP;
+        SetWindowLongW(hwnd, GWL_STYLE, next_style);
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let next_ex = ex & !(WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE);
+        SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex);
+        SetWindowPos(
+            hwnd,
+            0,
+            x,
+            y,
+            w,
+            h,
+            SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            20,
+            (&dark as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            33,
+            (&round as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            34,
+            (&border_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_popup_win32_style(_window: &Window, _x: i32, _y: i32, _w: i32, _h: i32) {}
+
+#[cfg(target_os = "windows")]
+fn apply_win11_dark_mode(window: &Window) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    let hwnd = window.hwnd();
+    let dark: i32 = 1;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            20,
+            (&dark as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_win11_dark_mode(_window: &Window) {}
 
 /// Generates a crisp 64x64 anti-aliased RGBA application icon (dark squircle + coral-orange compass ring).
 fn build_app_icon() -> Option<Icon> {
@@ -907,8 +1117,8 @@ fn build_app_icon() -> Option<Icon> {
             }
 
             // Inner compass diamond needle
-            let rot_x = (fx * 0.7071 + fy * 0.7071).abs();
-            let rot_y = (-fx * 0.7071 + fy * 0.7071).abs();
+            let rot_x = (fx * std::f32::consts::FRAC_1_SQRT_2 + fy * std::f32::consts::FRAC_1_SQRT_2).abs();
+            let rot_y = (-fx * std::f32::consts::FRAC_1_SQRT_2 + fy * std::f32::consts::FRAC_1_SQRT_2).abs();
             let needle = (1.0 - (rot_x / 3.4 + rot_y / 12.0)).clamp(0.0, 1.0);
             if needle > 0.0 {
                 let nr = if fy < fx { 255.0 } else { 235.0 };

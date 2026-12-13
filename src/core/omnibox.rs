@@ -111,24 +111,23 @@ pub fn parse_input(raw: &str, config: &AppConfig) -> OmniboxResolution {
     }
 
     // 4. Explicit schemes: http://, https://, file://, data:
-    if lower.starts_with("http://")
+    if (lower.starts_with("http://")
         || lower.starts_with("https://")
-        || lower.starts_with("file://")
+        || lower.starts_with("file://"))
+        && Url::parse(trimmed).is_ok()
     {
-        if Url::parse(trimmed).is_ok() {
-            let upgraded = lower.starts_with("http://")
-                && config.privacy.https_only
-                && !is_local_http(trimmed);
-            let final_url = if upgraded {
-                format!("https://{}", &trimmed[7..])
-            } else {
-                trimmed.to_string()
-            };
-            return OmniboxResolution::Url {
-                url: final_url,
-                upgraded_https: upgraded,
-            };
-        }
+        let upgraded = lower.starts_with("http://")
+            && config.privacy.https_only
+            && !is_local_http(trimmed);
+        let final_url = if upgraded {
+            format!("https://{}", &trimmed[7..])
+        } else {
+            trimmed.to_string()
+        };
+        return OmniboxResolution::Url {
+            url: final_url,
+            upgraded_https: upgraded,
+        };
     }
 
     // 5. Local filesystem paths (Windows `C:\...` or Unix `/...`)
@@ -431,7 +430,7 @@ pub fn autocomplete(
     }
 
     // Deduplicate by (kind == OpenTab, url), keeping highest score
-    items.sort_by(|a, b| b.score.cmp(&a.score));
+    items.sort_by_key(|a| std::cmp::Reverse(a.score));
     let mut deduped: Vec<AutocompleteItem> = Vec::with_capacity(limit);
     for item in items {
         let is_dup = deduped
