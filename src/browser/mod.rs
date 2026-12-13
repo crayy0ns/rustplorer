@@ -799,6 +799,7 @@ impl BrowserApp {
                         pol.adblock_enabled = config.privacy.adblock_enabled;
                         pol.https_only = config.privacy.https_only;
                         pol.downloads_dir = PathBuf::from(&config.downloads.directory);
+                        win.sync_webview_theme_backgrounds(config.appearance.theme);
                         win.relayout(config);
                     }
                     if let HostEvent::Toast { ref kind, .. } = *event {
@@ -1021,6 +1022,14 @@ impl BrowserApp {
                     }
                 }
             }
+            AppEvent::PopupReady {
+                window_id,
+                popup_window_id,
+            } => {
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.show_menu_popup(popup_window_id);
+                }
+            }
         }
     }
 
@@ -1067,6 +1076,7 @@ impl BrowserApp {
                     pol.downloads_dir = PathBuf::from(&cfg_guard.downloads.directory);
                     drop(pol);
                     if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.sync_webview_theme_backgrounds(cfg_guard.appearance.theme);
                         win.relayout(&cfg_guard);
                     }
                     drop(cfg_guard);
