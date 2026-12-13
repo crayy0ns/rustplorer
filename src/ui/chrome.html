@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rustplorer Chrome</title>
+  <link rel="stylesheet" href="chrome.css" />
+  <link rel="stylesheet" href="theme.css" />
+</head>
+<body class="layout-horizontal theme-dark">
+  <!-- 8-Way Frameless Window Resize Handles (hidden when maximized) -->
+  <div class="win-resizer r-n" data-resize="n"></div>
+  <div class="win-resizer r-s" data-resize="s"></div>
+  <div class="win-resizer r-e" data-resize="e"></div>
+  <div class="win-resizer r-w" data-resize="w"></div>
+  <div class="win-resizer r-nw" data-resize="nw"></div>
+  <div class="win-resizer r-ne" data-resize="ne"></div>
+  <div class="win-resizer r-sw" data-resize="sw"></div>
+  <div class="win-resizer r-se" data-resize="se"></div>
+
+  <div id="chrome-root">
+    <!-- Top 6px hover trigger when Zen Compact Mode hides the top bars -->
+    <div id="compact-hover-zone" class="compact-hover-zone hidden"></div>
+
+    <!-- Frameless Titlebar + Horizontal Tab Strip -->
+    <header id="tab-bar-horizontal" class="tab-bar-horizontal">
+      <div class="tabbar-left-cluster">
+        <div id="private-pill" class="private-pill hidden" title="Private Browsing — Ephemeral storage">
+          <svg class="svg-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>Private</span>
+        </div>
+        <button id="btn-workspace" class="workspace-pill" title="Switch Workspace / Space">
+          <span id="workspace-dot" class="ws-dot"></span>
+          <span id="workspace-label">All</span>
+          <svg class="svg-icon xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <button id="btn-goon-corner-horiz" class="corner-icon-btn" title="Goon Corner — Isolated Vault &amp; Split Wall (Ctrl+Shift+G)">
+          <svg class="svg-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/><path d="M19 3v4"/><path d="M21 5h-4"/></svg>
+        </button>
+      </div>
+
+      <button id="tab-scroll-left" class="icon-btn tab-scroll-btn hidden" title="Scroll tabs left">
+        <svg class="svg-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+
+      <div id="tabs-scroll-container" class="tabs-scroll-container"></div>
+
+      <button id="tab-scroll-right" class="icon-btn tab-scroll-btn hidden" title="Scroll tabs right">
+        <svg class="svg-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+
+      <button id="btn-new-tab-horiz" class="icon-btn new-tab-btn" title="New Tab (Ctrl+T)">
+        <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </button>
+
+      <!-- Native Window Drag Region -->
+      <div id="titlebar-drag-spacer" class="titlebar-drag-spacer"></div>
+
+      <!-- Integrated Windows 11 Caption Controls -->
+      <div class="window-controls">
+        <button class="win-ctrl-btn win-min" data-winctrl="min" title="Minimize">
+          <svg viewBox="0 0 10 10"><line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1.1"/></svg>
+        </button>
+        <button class="win-ctrl-btn win-max" data-winctrl="max" title="Maximize">
+          <svg class="max-icon" viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>
+        </button>
+        <button class="win-ctrl-btn win-close" data-winctrl="close" title="Close">
+          <svg viewBox="0 0 10 10"><line x1="1.5" y1="1.5" x2="8.5" y2="8.5" stroke="currentColor" stroke-width="1.2"/><line x1="8.5" y1="1.5" x2="1.5" y2="8.5" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Navigation Toolbar -->
+    <nav id="nav-toolbar" class="nav-toolbar">
+      <div class="nav-group">
+        <button id="btn-back" class="icon-btn nav-btn" title="Back (Alt+Left) · Right-click for history">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+        </button>
+        <button id="btn-forward" class="icon-btn nav-btn" title="Forward (Alt+Right) · Right-click for history">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </button>
+        <button id="btn-reload" class="icon-btn nav-btn" title="Reload (Ctrl+R)">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+        <button id="btn-home" class="icon-btn nav-btn" title="Home (Alt+Home)">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        </button>
+      </div>
+
+      <!-- Smart Omnibox -->
+      <div id="omnibox-wrap" class="omnibox-wrap">
+        <button id="btn-security" class="omnibox-icon-btn security-btn" title="Site Security &amp; Privacy Shield"></button>
+        <input
+          id="omnibox-input"
+          class="omnibox-input"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="Search or enter address (@yt, @gh, @w)..."
+        />
+        <button id="btn-zoom-pill" class="zoom-pill hidden" title="Reset Zoom (Ctrl+0)">100%</button>
+        <button id="btn-reader" class="omnibox-icon-btn" title="Toggle Reader Mode (Ctrl+Alt+R)">
+          <svg class="svg-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+        </button>
+        <button id="btn-bookmark-star" class="omnibox-icon-btn" title="Bookmark this page (Ctrl+D)"></button>
+      </div>
+
+      <!-- Vertical-mode drag spacer -->
+      <div id="vert-drag-spacer" class="vert-drag-spacer hidden"></div>
+
+      <!-- Right Action Buttons -->
+      <div class="nav-group">
+        <button id="btn-split-view" class="icon-btn" title="Toggle Split View (Ctrl+Alt+S) · Alt+Click any link to split">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+        </button>
+        <button id="btn-force-dark" class="icon-btn" title="Toggle Force Dark Mode for this site (Alt+Shift+D)">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+        </button>
+        <button id="btn-notes" class="icon-btn" title="Quick Notes Side Panel (Alt+N)">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        </button>
+        <button id="btn-shield" class="icon-btn shield-btn" title="Privacy Shield &amp; Tracker Blocker">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span id="shield-count" class="badge hidden">0</span>
+        </button>
+        <button id="btn-ram-saver" class="icon-btn" title="RAM Saver &amp; Performance (Ctrl+Shift+M)">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span id="ram-badge" class="badge ram-badge hidden">0</span>
+        </button>
+        <button id="btn-downloads" class="icon-btn" title="Downloads (Ctrl+J)">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span id="downloads-badge" class="badge accent-badge hidden">0</span>
+        </button>
+        <button id="btn-tab-search" class="icon-btn" title="Search Tabs (Ctrl+Shift+A)">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        </button>
+        <button id="btn-layout-toggle" class="icon-btn" title="Toggle Vertical / Horizontal Tabs (Ctrl+Shift+E)">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        </button>
+        <button id="btn-menu" class="icon-btn" title="Open Application Menu">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+        </button>
+      </div>
+
+      <!-- Window controls shown inside toolbar when Vertical Sidebar mode is active -->
+      <div id="vert-window-controls" class="window-controls vert-win-ctrls hidden">
+        <button class="win-ctrl-btn win-min" data-winctrl="min" title="Minimize">
+          <svg viewBox="0 0 10 10"><line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1.1"/></svg>
+        </button>
+        <button class="win-ctrl-btn win-max" data-winctrl="max" title="Maximize">
+          <svg class="max-icon" viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>
+        </button>
+        <button class="win-ctrl-btn win-close" data-winctrl="close" title="Close">
+          <svg viewBox="0 0 10 10"><line x1="1.5" y1="1.5" x2="8.5" y2="8.5" stroke="currentColor" stroke-width="1.2"/><line x1="8.5" y1="1.5" x2="1.5" y2="8.5" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+      </div>
+    </nav>
+
+    <!-- Bookmarks Toolbar -->
+    <div id="bookmarks-bar" class="bookmarks-bar hidden"></div>
+
+    <!-- Find in Page Bar -->
+    <div id="find-bar" class="find-bar hidden">
+      <input id="find-input" type="text" placeholder="Find in page..." autocomplete="off" />
+      <span id="find-count" class="find-count">0 of 0</span>
+      <button id="btn-find-prev" class="icon-btn sm" title="Previous match">▲</button>
+      <button id="btn-find-next" class="icon-btn sm" title="Next match">▼</button>
+      <label class="find-toggle"><input id="find-case" type="checkbox" /> Match Case</label>
+      <label class="find-toggle"><input id="find-highlight" type="checkbox" checked /> Highlight All</label>
+      <button id="btn-find-close" class="icon-btn sm" title="Close Find Bar (Esc)">✕</button>
+    </div>
+
+    <!-- Vertical Tab Sidebar -->
+    <aside id="tab-sidebar-vertical" class="tab-sidebar-vertical hidden">
+      <div class="sidebar-header">
+        <span class="sidebar-title">Tabs</span>
+        <div class="sidebar-actions">
+          <button id="btn-goon-corner-vert" class="icon-btn sm" title="Goon Corner (Ctrl+Shift+G)">
+            <svg class="svg-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/><path d="M19 3v4"/><path d="M21 5h-4"/></svg>
+          </button>
+          <button id="btn-manage-groups" class="icon-btn sm" title="Manage Tab Groups">
+            <svg class="svg-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          </button>
+          <button id="btn-new-tab-vert" class="icon-btn sm" title="New Tab (Ctrl+T)">
+            <svg class="svg-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="tabs-vertical-container" class="tabs-vertical-container"></div>
+      <div id="sidebar-resizer" class="sidebar-resizer"></div>
+    </aside>
+
+    <!-- Draggable Split View Divider (visible inside 6px gap when split active) -->
+    <div id="split-divider" class="split-divider hidden" title="Drag to resize Split View · Double-click to swap panes">
+      <div class="split-divider-grip"></div>
+    </div>
+
+    <!-- Right-Side Quick Notes Drawer -->
+    <aside id="notes-panel" class="notes-panel hidden">
+      <div class="notes-header">
+        <span class="sidebar-title">Quick Notes</span>
+        <div class="notes-hdr-actions">
+          <button id="btn-note-new" class="icon-btn sm" title="New Note">+</button>
+          <button id="btn-note-close" class="icon-btn sm" title="Close Notes (Alt+N)">✕</button>
+        </div>
+      </div>
+      <div class="notes-search-wrap">
+        <input id="notes-search" class="modal-input" type="text" placeholder="Search notes..." />
+      </div>
+      <div id="notes-list" class="notes-list"></div>
+      <div class="notes-editor">
+        <input id="note-title" class="modal-input" type="text" placeholder="Note title..." />
+        <textarea id="note-content" class="note-textarea" placeholder="Write markdown/notes or clip page URL..."></textarea>
+        <div class="notes-editor-footer">
+          <button id="btn-note-clip" class="btn sm" title="Insert active tab URL">Clip URL</button>
+          <div class="notes-editor-right">
+            <button id="btn-note-delete" class="btn sm danger hidden">Delete</button>
+            <button id="btn-note-save" class="btn sm primary">Save</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Omnibox Autocomplete Dropdown -->
+    <div id="omnibox-dropdown" class="omnibox-dropdown hidden"></div>
+
+    <!-- Popovers & Menus -->
+    <div id="workspace-menu" class="popover-menu hidden"></div>
+    <div id="history-popup" class="popover-menu hidden"></div>
+    <div id="tab-context-menu" class="popover-menu hidden"></div>
+
+    <div id="app-menu" class="popover-menu app-menu hidden">
+      <button class="menu-item" data-menu="command_palette">Command Palette… <span class="kbd">Ctrl+K</span></button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" data-menu="new_tab">New Tab <span class="kbd">Ctrl+T</span></button>
+      <button class="menu-item" data-menu="new_window">New Window <span class="kbd">Ctrl+N</span></button>
+      <button class="menu-item" data-menu="new_private">New Private Window <span class="kbd">Ctrl+Shift+P</span></button>
+      <button class="menu-item" data-menu="goon_corner">Goon Corner <span class="kbd">Ctrl+Shift+G</span></button>
+      <button class="menu-item" data-menu="panic_mode">Boss-Key Panic Mode <span class="kbd">F9</span></button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" data-menu="split_view">Toggle Split View <span class="kbd">Ctrl+Alt+S</span></button>
+      <button class="menu-item" data-menu="swap_split">Swap Split Panes</button>
+      <button class="menu-item" data-menu="compact_mode">Zen Compact Mode <span class="kbd">Ctrl+Shift+C</span></button>
+      <button class="menu-item" data-menu="force_dark">Force Dark (This Site) <span class="kbd">Alt+Shift+D</span></button>
+      <button class="menu-item" data-menu="pip">Picture-in-Picture <span class="kbd">Alt+P</span></button>
+      <button class="menu-item" data-menu="notes_panel">Quick Notes Panel <span class="kbd">Alt+N</span></button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" data-menu="free_ram">Free Background RAM <span class="kbd">Ctrl+Shift+M</span></button>
+      <button class="menu-item" data-menu="bookmarks">Bookmarks Manager <span class="kbd">Ctrl+Shift+O</span></button>
+      <button class="menu-item" data-menu="toggle_bookmarks_bar">Toggle Bookmarks Bar <span class="kbd">Ctrl+Shift+B</span></button>
+      <button class="menu-item" data-menu="history">History <span class="kbd">Ctrl+H</span></button>
+      <button class="menu-item" data-menu="downloads">Downloads <span class="kbd">Ctrl+J</span></button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" data-menu="screenshot_viewport">Screenshot Viewport <span class="kbd">Ctrl+Shift+S</span></button>
+      <button class="menu-item" data-menu="screenshot_region">Screenshot Region…</button>
+      <button class="menu-item" data-menu="find_in_page">Find in Page <span class="kbd">Ctrl+F</span></button>
+      <button class="menu-item" data-menu="reader_mode">Reader Mode <span class="kbd">Ctrl+Alt+R</span></button>
+      <button class="menu-item" data-menu="devtools">Developer Tools <span class="kbd">F12</span></button>
+      <div class="menu-sep"></div>
+      <button class="menu-item" data-menu="clear_data">Clear Browsing Data…</button>
+      <button class="menu-item" data-menu="groups">Tab Groups / Containers…</button>
+      <button class="menu-item" data-menu="settings">Settings <span class="kbd">Ctrl+,</span></button>
+    </div>
+
+    <!-- Modal Backdrop -->
+    <div id="modal-backdrop" class="modal-backdrop hidden">
+      <!-- Universal Command Palette Modal (Ctrl+K) -->
+      <div id="modal-command-palette" class="modal-card cmd-palette-card hidden">
+        <div class="modal-header">
+          <h3>Command Palette</h3>
+          <button class="icon-btn sm modal-close">✕</button>
+        </div>
+        <input id="cmd-palette-input" class="modal-input" type="text" placeholder="Run a command, jump to tab, or switch workspace..." autocomplete="off" />
+        <div id="cmd-palette-list" class="tab-search-list"></div>
+      </div>
+
+      <!-- Quick Tab Search Modal (Ctrl+Shift+A) -->
+      <div id="modal-tab-search" class="modal-card hidden">
+        <div class="modal-header">
+          <h3>Quick Tab Search</h3>
+          <button class="icon-btn sm modal-close">✕</button>
+        </div>
+        <input id="tab-search-input" class="modal-input" type="text" placeholder="Type tab title or URL..." />
+        <div id="tab-search-list" class="tab-search-list"></div>
+      </div>
+
+      <!-- RAM Saver & Performance Modal -->
+      <div id="modal-ram" class="modal-card hidden">
+        <div class="modal-header">
+          <h3>RAM Saver &amp; Performance</h3>
+          <button class="icon-btn sm modal-close">✕</button>
+        </div>
+        <div id="ram-stats-box" class="ram-stats-box"></div>
+        <label class="field-label">Max Active WebViews in RAM (LRU Auto-Sleep)
+          <select id="ram-max-tabs" class="modal-input">
+            <option value="1">1 tab (Extreme — Only Active Tab in RAM)</option>
+            <option value="2">2 tabs (Ultra Low RAM · Default)</option>
+            <option value="3">3 tabs (Low RAM)</option>
+            <option value="5">5 tabs (Balanced)</option>
+            <option value="0">Unlimited</option>
+          </select>
+        </label>
+        <div class="checkbox-stack">
+          <label><input id="ram-lazy-bg" type="checkbox" checked /> Lazy Background Tabs (0 MB until clicked)</label>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-mute-bg" class="btn">Mute Background Tabs</button>
+          <button id="btn-free-ram-now" class="btn primary">Free RAM Now</button>
+        </div>
+      </div>
+
+      <!-- Bookmark Editor Modal -->
+      <div id="modal-bookmark" class="modal-card hidden">
+        <div class="modal-header">
+          <h3>Edit Bookmark</h3>
+          <button class="icon-btn sm modal-close">✕</button>
+        </div>
+        <label class="field-label">Name<input id="bm-title" class="modal-input" type="text" /></label>
+        <label class="field-label">Folder
+          <select id="bm-folder" class="modal-input">
+            <option value="Bookmarks Toolbar">Bookmarks Toolbar</option>
+            <option value="Other Bookmarks">Other Bookmarks</option>
+            <option value="Work">Work</option>
+            <option value="Reading List">Reading List</option>
+          </select>
+        </label>
+        <label class="field-label">Tags (comma-separated)<input id="bm-tags" class="modal-input" type="text" placeholder="rust, docs, privacy" /></label>
+        <div class="modal-footer">
+          <button id="bm-remove" class="btn danger">Remove</button>
+          <button id="bm-save" class="btn primary">Save</button>
+        </div>
+      </div>
+
+      <!-- Security & Shield Modal -->
+      <div id="modal-shield" class="modal-card hidden">
+        <div class="modal-header">
+          <h3>Site Security &amp; Privacy Shield</h3>
+          <button class="icon-btn sm modal-close">✕</button>
+        </div>
+        <div id="shield-details" class="shield-details"></div>
+        <div class="modal-footer">
+          <button id="btn-toggle-whitelist" class="btn primary">Toggle Shield for Site</button>
+          <button id="btn-open-clear-data" class="btn">Clear Data…</button>
+        </div>
+      </div>
+
+      <!-- Clear Browsing Data Modal -->
+      <div id="modal-clear-data" class="modal-card hidden">
+        <div class="modal-header">
+          <h3>Clear Browsing Data</h3>
+          <button class="icon-btn sm modal-close">✕</button>
+        </div>
+        <label class="field-label">Time Range
+          <select id="clear-range" class="modal-input">
+            <option value="last_hour">Last Hour</option>
+            <option value="last24_hours">Last 24 Hours</option>
+            <option value="all_time">All Time</option>
+          </select>
+        </label>
+        <div class="checkbox-stack">
+          <label><input id="clear-history" type="checkbox" checked /> Browsing History</label>
+          <label><input id="clear-cookies" type="checkbox" checked /> Cookies &amp; Site Storage</label>
+          <label><input id="clear-cache" type="checkbox" checked /> Cached Images &amp; Files</label>
+          <label><input id="clear-downloads" type="checkbox" /> Download History</label>
+        </div>
+        <div class="modal-footer">
+          <button class="btn modal-close">Cancel</button>
+          <button id="btn-confirm-clear" class="btn danger">Clear Now</button>
+        </div>
+      </div>
+
+      <!-- Tab Groups Modal -->
+      <div id="modal-groups" class="modal-card hidden">
+        <div class="modal-header">
+          <h3>Tab Groups &amp; Containers</h3>
+          <button class="icon-btn sm modal-close">✕</button>
+        </div>
+        <div id="groups-list" class="groups-list"></div>
+        <div class="group-add-row">
+          <input id="new-group-name" class="modal-input" type="text" placeholder="New group name (e.g. Shopping)" />
+          <input id="new-group-color" type="color" value="#3b82f6" />
+          <button id="btn-add-group" class="btn primary">Add</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Boss-Key Panic Mode Fullscreen Decoy (F9) -->
+    <div id="panic-overlay" class="panic-overlay hidden">
+      <div class="panic-bar">
+        <span id="panic-title">rust-analyzer — cargo check --workspace</span>
+        <button id="btn-panic-exit" class="panic-exit-btn" title="Restore tabs (F9)">Resume (F9)</button>
+      </div>
+      <div id="panic-body" class="panic-body"></div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast-container" class="toast-container"></div>
+  </div>
+
+  <script src="chrome.js"></script>
+</body>
+</html>

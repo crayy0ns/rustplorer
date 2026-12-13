@@ -1,0 +1,599 @@
+use chrono::{Duration, Utc};
+use rustplorer::config::{AppConfig, ThemeMode};
+use rustplorer::core::adblock::{strip_tracking_params, AdBlocker};
+use rustplorer::core::memory::measure_browser_memory;
+use rustplorer::core::omnibox::{autocomplete, fuzzy_score, parse_input, AutocompleteKind, OmniboxResolution};
+use rustplorer::core::reader::sanitize_reader_html;
+use rustplorer::core::shortcuts::{parse_shortcut_str, ShortcutAction, ShortcutMap};
+use rustplorer::core::tabs::{sanitize_favicon, TabManager, TabState};
+use rustplorer::ipc::{
+    is_command_allowed_from_content, is_internal_about_origin, is_safe_web_link_url, ChromeCommand,
+};
+use rustplorer::storage::db::Database;
+use rustplorer::storage::downloads::{DownloadRecord, DownloadStatus};
+use rustplorer::storage::history::ClearTimeRange;
+use rustplorer::storage::session::{SessionGroupRecord, SessionTabRecord};
+use std::collections::HashSet;
+use tempfile::TempDir;
+
+#[test]
+fn test_omnibox_input_parsing_and_shortcuts() {
+    let mut cfg = AppConfig::default();
+
+    // Internal about:
+    assert_eq!(
+        parse_input("about:settings", &cfg),
+        OmniboxResolution::InternalAbout {
+            about_url: "about:settings".into()
+        }
+    );
+
+    // Localhost & IP with port
+    assert_eq!(
+        parse_input("localhost:8080/api", &cfg),
+        OmniboxResolution::Url {
+            url: "http://localhost:8080/api".into(),
+            upgraded_https: false
+        }
+    );
+    assert_eq!(
+        parse_input("127.0.0.1:3000", &cfg),
+        OmniboxResolution::Url {
+            url: "http://127.0.0.1:3000".into(),
+            upgraded_https: false
+        }
+    );
+
+    // Domain defaults to https
+    assert_eq!(
+        parse_input("rust-lang.org", &cfg),
+        OmniboxResolution::Url {
+            url: "https://rust-lang.org".into(),
+            upgraded_https: false
+        }
+    );
+
+    // Keyword search shortcuts
+    match parse_input("@yt rust async", &cfg) {
+        OmniboxResolution::Search {
+            engine_name,
+            query,
+            url,
+        } => {
+            assert_eq!(engine_name, "YouTube");
+            assert_eq!(query, "rust async");
+            assert!(url.contains("youtube.com"));
+            assert!(url.contains("rust+async"));
+        }
+        other => panic!("Unexpected resolution: {other:?}"),
+    }
+
+    match parse_input("@gh tokio", &cfg) {
+        OmniboxResolution::Search { engine_name, url, .. } => {
+            assert_eq!(engine_name, "GitHub");
+            assert!(url.contains("github.com/search?q=tokio"));
+        }
+        other => panic!("Unexpected resolution: {other:?}"),
+    }
+
+    // HTTPS-Only mode upgrades explicit http:// for non-local hosts
+    cfg.privacy.https_only = true;
+    assert_eq!(
+        parse_input("http://example.com/path", &cfg),
+        OmniboxResolution::Url {
+            url: "https://example.com/path".into(),
+            upgraded_https: true
+        }
+    );
+
+    // Local http is not upgraded
+    assert_eq!(
+        parse_input("http://localhost:5000", &cfg),
+        OmniboxResolution::Url {
+            url: "http://localhost:5000".into(),
+            upgraded_https: false
+        }
+    );
+
+    // Plain search query uses default search engine
+    match parse_input("how to write a browser in rust", &cfg) {
+        OmniboxResolution::Search {
+            engine_name, url, ..
+        } => {
+            assert_eq!(engine_name, "DuckDuckGo");
+            assert!(url.starts_with("https://duckduckgo.com/?q="));
+        }
+        other => panic!("Unexpected resolution: {other:?}"),
+    }
+}
+
+#[test]
+fn test_omnibox_fuzzy_autocomplete() {
+    let cfg = AppConfig::default();
+    assert!(fuzzy_score("gh", "github.com").is_some());
+    assert!(fuzzy_score("xyz", "github.com").is_none());
+
+    let db = Database::open_in_memory().unwrap();
+    let bm = db
+        .upsert_bookmark("Rust Book", "https://doc.rust-lang.org/book/", "Bookmarks Toolbar", "rust")
+        .unwrap();
+    db.record_history_visit("https://crates.io/crates/wry", "wry - crates.io", "")
+        .unwrap();
+    let hist = db.list_history(None, 50).unwrap();
+
+    let mut open_tab = TabState::new("https://docs.rs/tao/latest/tao/".into(), None);
+    open_tab.title = "tao - Rust".into();
+
+    let results = autocomplete("rust", &cfg, &[open_tab], &[bm], &hist, 10);
+    assert!(!results.is_empty());
+    assert!(results
+        .iter()
+        .any(|r| r.kind == AutocompleteKind::OpenTab || r.kind == AutocompleteKind::Bookmark));
+}
+
+#[test]
+fn test_adblocker_easylist_rules_and_exceptions() {
+    let mut blocker = AdBlocker::new();
+    blocker.parse_rules(
+        "
+        ! Custom rules
+        ||tracker.example.com^
+        @@||allowed.tracker.example.com^
+        /banner-ad-
+        ",
+    );
+
+    // Built-in tracker blocked on third-party page
+    assert!(blocker.should_block(
+        "https://www.google-analytics.com/analytics.js",
+        "news.ycombinator.com",
+        false
+    ));
+    // Custom rule blocked
+    assert!(blocker.should_block(
+        "https://sub.tracker.example.com/pixel.js",
+        "example.org",
+        false
+    ));
+    // Exception rule allows
+    assert!(!blocker.should_block(
+        "https://allowed.tracker.example.com/ok.js",
+        "example.org",
+        false
+    ));
+    // Whitelisted host skips blocking
+    assert!(!blocker.should_block(
+        "https://www.google-analytics.com/analytics.js",
+        "news.ycombinator.com",
+        true
+    ));
+    // Internal pages never blocked
+    assert!(!blocker.should_block("rustplorer://about/newtab", "", false));
+}
+
+#[test]
+fn test_sqlite_bookmarks_and_netscape_html_roundtrip() {
+    let db = Database::open_in_memory().unwrap();
+    db.upsert_bookmark(
+        "Rust Lang",
+        "https://www.rust-lang.org/",
+        "Bookmarks Toolbar",
+        "rust,sys",
+    )
+    .unwrap();
+    db.upsert_bookmark(
+        "DuckDuckGo",
+        "https://duckduckgo.com/",
+        "Privacy",
+        "search",
+    )
+    .unwrap();
+
+    let exported = db.export_bookmarks_netscape_html().unwrap();
+    assert!(exported.contains("NETSCAPE-Bookmark-file-1"));
+    assert!(exported.contains("https://www.rust-lang.org/"));
+    assert!(exported.contains("TAGS=\"rust,sys\""));
+
+    let db2 = Database::open_in_memory().unwrap();
+    let count = db2.import_bookmarks_netscape_html(&exported).unwrap();
+    assert_eq!(count, 2);
+
+    let imported = db2.list_bookmarks(Some("rust"), None).unwrap();
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].folder, "Bookmarks Toolbar");
+    assert_eq!(imported[0].tags, "rust,sys");
+}
+
+#[test]
+fn test_sqlite_history_downloads_permissions_and_session() {
+    let db = Database::open_in_memory().unwrap();
+
+    // History
+    db.record_history_visit("https://example.com/a", "Example A", "")
+        .unwrap();
+    db.record_history_visit("https://example.com/a", "Example A", "")
+        .unwrap();
+    db.record_history_visit("https://rust-lang.org/", "Rust", "")
+        .unwrap();
+    let entries = db.list_history(None, 20).unwrap();
+    assert_eq!(entries.len(), 2);
+    let ex = entries.iter().find(|e| e.url.contains("example.com")).unwrap();
+    assert_eq!(ex.visit_count, 2);
+
+    assert_eq!(db.delete_history_by_domain("example.com").unwrap(), 1);
+    assert_eq!(db.list_history(None, 20).unwrap().len(), 1);
+    assert_eq!(db.clear_history_range(ClearTimeRange::LastHour).unwrap(), 1);
+    assert!(db.list_history(None, 20).unwrap().is_empty());
+
+    // Downloads
+    let dl = DownloadRecord {
+        id: "dl-1".into(),
+        url: "https://example.com/file.zip".into(),
+        filename: "file.zip".into(),
+        path: "/tmp/file.zip".into(),
+        total_bytes: 1024,
+        received_bytes: 512,
+        status: DownloadStatus::InProgress,
+        started_at: Utc::now().timestamp(),
+        completed_at: None,
+    };
+    db.insert_download(&dl).unwrap();
+    db.update_download_progress("dl-1", 1024, 1024, DownloadStatus::Completed)
+        .unwrap();
+    let dls = db.list_downloads().unwrap();
+    assert_eq!(dls.len(), 1);
+    assert_eq!(dls[0].status, DownloadStatus::Completed);
+
+    // Per-site zoom & shield permissions
+    db.set_site_zoom("docs.rs", 1.25).unwrap();
+    db.set_shield_whitelisted("docs.rs", true).unwrap();
+    db.set_https_exception("intranet.local", true).unwrap();
+    let perms = db.get_site_permissions("docs.rs").unwrap();
+    assert!((perms.zoom_level - 1.25).abs() < 0.001);
+    assert!(perms.shield_whitelisted);
+    assert_eq!(db.list_https_exceptions().unwrap(), vec!["intranet.local"]);
+
+    // Session & crash recovery flag
+    db.set_clean_exit(false).unwrap();
+    assert!(db.was_unclean_exit().unwrap());
+    db.save_session(
+        &[SessionGroupRecord {
+            id: "work".into(),
+            name: "Work".into(),
+            color: "#3b82f6".into(),
+        }],
+        &[SessionTabRecord {
+            window_idx: 0,
+            tab_order: 0,
+            url: "https://github.com".into(),
+            title: "GitHub".into(),
+            favicon: "".into(),
+            pinned: true,
+            group_id: Some("work".into()),
+            is_sleeping: false,
+            active: true,
+        }],
+    )
+    .unwrap();
+    let snap = db.load_session().unwrap();
+    assert!(snap.was_unclean_exit);
+    assert_eq!(snap.groups.len(), 1);
+    assert_eq!(snap.tabs.len(), 1);
+    assert!(snap.tabs[0].pinned);
+}
+
+#[test]
+fn test_config_toml_roundtrip_and_shortcuts() {
+    let dir = TempDir::new().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+
+    let mut cfg = AppConfig::default();
+    cfg.appearance.theme = ThemeMode::Light;
+    cfg.appearance.accent_color = "#123456".into();
+    cfg.privacy.https_only = true;
+    cfg.save(&cfg_path).unwrap();
+
+    let loaded = AppConfig::load_or_default(&cfg_path).unwrap();
+    assert_eq!(loaded.appearance.theme, ThemeMode::Light);
+    assert_eq!(loaded.appearance.accent_color, "#123456");
+    assert!(loaded.privacy.https_only);
+
+    assert_eq!(
+        parse_shortcut_str("Ctrl+Shift+T"),
+        Some((true, true, false, "T".into()))
+    );
+    assert_eq!(
+        parse_shortcut_str("Ctrl++"),
+        Some((true, false, false, "+".into()))
+    );
+    let map = ShortcutMap::from_config(&loaded.shortcuts);
+    assert_eq!(
+        map.match_js(true, true, false, "T"),
+        Some(ShortcutAction::ReopenClosedTab)
+    );
+    assert_eq!(
+        map.match_js(false, false, false, "F12"),
+        Some(ShortcutAction::DevTools)
+    );
+}
+
+#[test]
+fn test_tab_manager_pin_reorder_undo_and_sleep() {
+    let defaults = AppConfig::default().tabs.default_groups;
+    let mut tm = TabManager::new(&defaults);
+
+    let t1 = tm.open_tab("https://one.example".into(), None, true);
+    let t2 = tm.open_tab("https://two.example".into(), Some("work".into()), false);
+    let t3 = tm.open_tab("https://three.example".into(), None, true);
+
+    // Pin t2 -> moves to front
+    assert!(tm.toggle_pin(&t2));
+    assert_eq!(tm.tabs[0].id, t2);
+
+    // Close t1 -> reopen via undo stack
+    tm.close_tab(&t1);
+    assert_eq!(tm.tabs.len(), 2);
+    let reopened = tm.reopen_closed_tab().unwrap();
+    assert_eq!(tm.get_tab(&reopened).unwrap().url, "https://one.example");
+
+    // Hibernation candidates: make t3 old and inactive (reopened is active)
+    tm.get_tab_mut(&t3).unwrap().last_active = Utc::now() - Duration::minutes(45);
+    let candidates = tm.hibernation_candidates(30, Utc::now());
+    assert_eq!(candidates, vec![t3]);
+}
+
+#[test]
+fn test_reader_html_sanitization() {
+    let dirty = r#"<article><h1>Title</h1><script>alert(1)</script><p onclick="steal()">Hello</p><a href="javascript:void(0)">Link</a></article>"#;
+    let clean = sanitize_reader_html(dirty);
+    assert!(!clean.contains("<script>"));
+    assert!(!clean.contains("onclick="));
+    assert!(!clean.contains("javascript:"));
+    assert!(clean.contains("<h1>Title</h1>"));
+}
+
+#[test]
+fn test_spa_navigation_history_cap_and_back_forward_preservation() {
+    let mut tab = TabState::new("https://youtube.com".into(), None);
+    tab.update_spa_url("https://youtube.com/watch?v=1", "Video 1");
+    tab.update_spa_url("https://youtube.com/watch?v=2", "Video 2");
+    assert_eq!(tab.history_stack.len(), 3);
+    assert!(tab.can_go_back);
+    assert!(!tab.can_go_forward);
+
+    // Going back + simulated redirect via is_history_nav preserves forward entry
+    let back_url = tab.go_back().unwrap();
+    assert_eq!(back_url, "https://youtube.com/watch?v=1");
+    tab.is_history_nav = true;
+    tab.update_spa_url("https://youtube.com/watch?v=1&t=5s", "Video 1");
+    assert!(tab.can_go_forward);
+    assert_eq!(tab.history_stack.len(), 3);
+
+    // History stack capped at 50 entries
+    for i in 0..70 {
+        tab.push_navigation(&format!("https://example.com/{i}"), "Page");
+    }
+    assert_eq!(tab.history_stack.len(), 50);
+
+    // Oversized base64 favicon rejected
+    let huge_fav = format!("data:image/png;base64,{}", "A".repeat(10_000));
+    assert_eq!(sanitize_favicon(&huge_fav), "");
+    assert_eq!(sanitize_favicon("https://example.com/favicon.ico"), "https://example.com/favicon.ico");
+}
+
+#[test]
+fn test_lru_ram_eviction_and_manual_free_ram() {
+    let defaults = AppConfig::default().tabs.default_groups;
+    let mut tm = TabManager::new(&defaults);
+    let t1 = tm.open_tab("https://a.example".into(), None, false);
+    let t2 = tm.open_tab("https://b.example".into(), None, false);
+    let t3 = tm.open_tab("https://c.example".into(), None, false);
+    let t4 = tm.open_tab("https://d.example".into(), None, true);
+
+    tm.get_tab_mut(&t1).unwrap().last_active = Utc::now() - Duration::minutes(20);
+    tm.get_tab_mut(&t2).unwrap().last_active = Utc::now() - Duration::minutes(10);
+    tm.get_tab_mut(&t3).unwrap().last_active = Utc::now() - Duration::minutes(5);
+
+    let loaded: HashSet<String> = [t1.clone(), t2.clone(), t3.clone(), t4.clone()]
+        .into_iter()
+        .collect();
+
+    // Cap at 2 loaded tabs -> oldest 2 background tabs (t1, t2) should be evicted
+    let evict = tm.lru_eviction_candidates(2, &loaded);
+    assert_eq!(evict, vec![t1.clone(), t2.clone()]);
+
+    // Free RAM Now returns all 3 background tabs
+    let all_bg = tm.all_background_sleep_candidates();
+    assert_eq!(all_bg.len(), 3);
+    assert!(!all_bg.contains(&t4));
+}
+
+#[test]
+fn test_goon_stash_isolation_and_new_shortcuts() {
+    let db = Database::open_in_memory().unwrap();
+    db.upsert_goon_stash("Private Stream", "https://example.org/stream", "Streams", "hd")
+        .unwrap();
+
+    let stash = db.list_goon_stash(Some("Streams")).unwrap();
+    assert_eq!(stash.len(), 1);
+    assert_eq!(stash[0].title, "Private Stream");
+
+    // Must not appear in normal bookmarks or history
+    assert!(db.list_bookmarks(None, None).unwrap().is_empty());
+    assert!(db.list_history(None, 50).unwrap().is_empty());
+
+    assert_eq!(db.clear_goon_stash().unwrap(), 1);
+    assert!(db.list_goon_stash(None).unwrap().is_empty());
+
+    let cfg = AppConfig::default();
+    let map = ShortcutMap::from_config(&cfg.shortcuts);
+    assert_eq!(map.match_js(false, false, false, "F9"), Some(ShortcutAction::PanicBossKey));
+    assert_eq!(map.match_js(true, true, false, "M"), Some(ShortcutAction::FreeRamNow));
+    assert_eq!(map.match_js(true, true, false, "G"), Some(ShortcutAction::OpenGoonCorner));
+}
+
+#[test]
+fn test_ipc_privilege_separation_and_safe_links() {
+    // Origin checks
+    assert!(is_internal_about_origin("rustplorer://about/settings", "about:settings"));
+    assert!(is_internal_about_origin("http://rustplorer.about/newtab", "about:newtab"));
+    assert!(is_internal_about_origin("", "about:history"));
+    assert!(!is_internal_about_origin("https://evil.com/", "about:settings"));
+    assert!(!is_internal_about_origin("rustplorer://about/settings", "https://evil.com/"));
+
+    // Safe link validation
+    assert!(is_safe_web_link_url("https://example.org/page", false));
+    assert!(is_safe_web_link_url("http://localhost:3000", false));
+    assert!(!is_safe_web_link_url("javascript:alert(1)", true));
+    assert!(!is_safe_web_link_url("file:///C:/Windows/win.ini", true));
+    assert!(!is_safe_web_link_url("about:settings", false));
+    assert!(is_safe_web_link_url("about:settings", true));
+
+    // External content pages cannot run privileged host commands
+    let open_dl = ChromeCommand::OpenDownloadFile {
+        path: "C:\\Windows\\System32\\calc.exe".into(),
+    };
+    let get_hist = ChromeCommand::ListHistory {
+        query: None,
+        limit: Some(50),
+    };
+    let clear_data = ChromeCommand::ClearBrowsingData {
+        range: ClearTimeRange::AllTime,
+        history: true,
+        cookies: true,
+        cache: true,
+        downloads: true,
+    };
+    let save_cfg = ChromeCommand::SaveConfig {
+        config: AppConfig::default(),
+    };
+    assert!(!is_command_allowed_from_content(&open_dl, false));
+    assert!(!is_command_allowed_from_content(&get_hist, false));
+    assert!(!is_command_allowed_from_content(&clear_data, false));
+    assert!(!is_command_allowed_from_content(&save_cfg, false));
+
+    // Internal about: pages are permitted to manage history, bookmarks, downloads & config
+    assert!(is_command_allowed_from_content(&open_dl, true));
+    assert!(is_command_allowed_from_content(&get_hist, true));
+    assert!(is_command_allowed_from_content(&save_cfg, true));
+    // ClearBrowsingData & WindowClose remain Chrome-UI-only even vs internal pages
+    assert!(!is_command_allowed_from_content(&clear_data, true));
+    assert!(!is_command_allowed_from_content(&ChromeCommand::WindowClose, true));
+
+    // Middle-click / safe web link commands from external pages work only for http/https
+    assert!(is_command_allowed_from_content(
+        &ChromeCommand::OpenLinkInTab {
+            url: "https://rust-lang.org".into(),
+            active: false,
+        },
+        false
+    ));
+    assert!(!is_command_allowed_from_content(
+        &ChromeCommand::OpenLinkInTab {
+            url: "file:///C:/secret.txt".into(),
+            active: false,
+        },
+        false
+    ));
+    assert!(!is_command_allowed_from_content(
+        &ChromeCommand::OpenLinkInTab {
+            url: "about:goon".into(),
+            active: false,
+        },
+        false
+    ));
+}
+
+#[test]
+fn test_tracking_param_stripping() {
+    let dirty = "https://example.com/article?id=42&utm_source=twitter&fbclid=abc123&gclid=xyz#section";
+    let clean = strip_tracking_params(dirty);
+    assert_eq!(clean, "https://example.com/article?id=42#section");
+
+    let only_trackers = "https://example.org/?utm_medium=email&mc_cid=99";
+    assert_eq!(strip_tracking_params(only_trackers), "https://example.org/");
+
+    assert_eq!(strip_tracking_params("about:settings"), "about:settings");
+}
+
+#[test]
+fn test_quick_notes_and_force_dark_sqlite() {
+    let db = Database::open_in_memory().unwrap();
+    let id1 = db
+        .upsert_note(None, "Rust Architecture", "Check WebView2 IPC boundary", "https://rust-lang.org")
+        .unwrap();
+    let id2 = db
+        .upsert_note(None, "Design Ideas", "Split view 50/50 ratio", "")
+        .unwrap();
+
+    let all = db.list_notes(None).unwrap();
+    assert_eq!(all.len(), 2);
+
+    let filtered = db.list_notes(Some("WebView2")).unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, id1);
+
+    db.upsert_note(Some(id1), "Rust IPC Notes", "Updated body", "https://rust-lang.org")
+        .unwrap();
+    assert_eq!(db.delete_note(id2).unwrap(), 1);
+    let after = db.list_notes(None).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].title, "Rust IPC Notes");
+
+    db.set_site_force_dark("docs.rs", true).unwrap();
+    let perms = db.get_site_permissions("docs.rs").unwrap();
+    assert!(perms.force_dark);
+    db.set_site_force_dark("docs.rs", false).unwrap();
+    assert!(!db.get_site_permissions("docs.rs").unwrap().force_dark);
+}
+
+#[test]
+fn test_next_gen_shortcuts_and_split_ipc() {
+    let cfg = AppConfig::default();
+    let map = ShortcutMap::from_config(&cfg.shortcuts);
+    assert_eq!(map.match_js(true, false, false, "K"), Some(ShortcutAction::CommandPalette));
+    assert_eq!(map.match_js(true, false, true, "S"), Some(ShortcutAction::ToggleSplitView));
+    assert_eq!(map.match_js(true, true, false, "C"), Some(ShortcutAction::ToggleCompactMode));
+    assert_eq!(map.match_js(false, true, true, "D"), Some(ShortcutAction::ToggleForceDark));
+    assert_eq!(map.match_js(false, false, true, "P"), Some(ShortcutAction::TogglePip));
+    assert_eq!(map.match_js(false, false, true, "N"), Some(ShortcutAction::ToggleNotesPanel));
+
+    // Ctrl+C without Shift must remain normal Copy, not ToggleCompactMode
+    assert_eq!(map.match_js(true, false, false, "C"), None);
+
+    assert!(is_command_allowed_from_content(
+        &ChromeCommand::OpenLinkInSplit {
+            url: "https://example.org".into(),
+        },
+        false
+    ));
+    assert!(!is_command_allowed_from_content(
+        &ChromeCommand::OpenLinkInSplit {
+            url: "javascript:alert(1)".into(),
+        },
+        false
+    ));
+}
+
+#[test]
+fn test_memory_stats_and_ultra_low_ram_defaults() {
+    let stats = measure_browser_memory();
+    assert!(stats.total_mb > 0);
+    assert!(stats.process_count >= 1);
+
+    let cfg = AppConfig::default();
+    assert_eq!(cfg.tabs.max_loaded_tabs, 2);
+    assert_eq!(cfg.tabs.sleep_timeout_minutes, 3);
+    assert!(cfg.tabs.lazy_background_tabs);
+    assert!(cfg.tabs.aggressive_ram_trim);
+
+    // Extreme 1-tab cap must evict every background tab leaving only active
+    let mut tm = TabManager::new(&cfg.tabs.default_groups);
+    let t1 = tm.open_tab("https://a.example".into(), None, false);
+    let t2 = tm.open_tab("https://b.example".into(), None, false);
+    let t3 = tm.open_tab("https://c.example".into(), None, true);
+    let loaded: HashSet<String> = [t1.clone(), t2.clone(), t3.clone()].into_iter().collect();
+    let evict = tm.lru_eviction_candidates(1, &loaded);
+    assert_eq!(evict.len(), 2);
+    assert!(!evict.contains(&t3));
+}

@@ -1,0 +1,21 @@
+# Rust build outputs & release bundles
+/target/
+/dist/
+/*.exe
+/*.dll
+/*.zip
+
+# Local SQLite databases & journals
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# OS & IDE artifacts
+Thumbs.db
+Desktop.ini
+.DS_Store
+.idea/
+.vscode/
+*.log

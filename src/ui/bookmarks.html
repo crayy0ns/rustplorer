@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Bookmarks — Rustplorer</title>
+  <link rel="stylesheet" href="about_pages.css" />
+  <link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <div class="page-header">
+      <h1>★ Bookmarks Manager</h1>
+      <div class="actions-row">
+        <input id="search" class="input" type="text" placeholder="Search title, URL, tags..." style="width:230px" />
+        <select id="folder-filter" class="input"><option value="All">All Folders</option></select>
+        <button id="btn-import" class="btn">Import HTML…</button>
+        <button id="btn-export" class="btn primary">Export HTML…</button>
+      </div>
+    </div>
+
+    <div class="card" style="display:flex;gap:8px;flex-wrap:wrap;">
+      <input id="add-title" class="input" placeholder="Title" style="flex:1;min-width:160px" />
+      <input id="add-url" class="input" placeholder="https://..." style="flex:2;min-width:200px" />
+      <input id="add-folder" class="input" placeholder="Folder" value="Bookmarks Toolbar" style="width:160px" />
+      <input id="add-tags" class="input" placeholder="tags" style="width:120px" />
+      <button id="btn-add" class="btn primary">Add</button>
+    </div>
+
+    <div id="bookmarks-list" class="card"></div>
+  </div>
+
+  <script>
+    const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    const $ = (id) => document.getElementById(id);
+
+    const refresh = () => {
+      send({
+        cmd: "list_bookmarks",
+        query: $("search").value || null,
+        folder: $("folder-filter").value === "All" ? null : $("folder-filter").value,
+      });
+    };
+
+    $("search").addEventListener("input", refresh);
+    $("folder-filter").addEventListener("change", refresh);
+    $("btn-export").addEventListener("click", () => send({ cmd: "export_bookmarks_html" }));
+    $("btn-import").addEventListener("click", () => send({ cmd: "import_bookmarks_html" }));
+    $("btn-add").addEventListener("click", () => {
+      const url = $("add-url").value.trim();
+      if (!url) return;
+      send({
+        cmd: "upsert_bookmark",
+        title: $("add-title").value.trim() || url,
+        url,
+        folder: $("add-folder").value.trim() || "Bookmarks Toolbar",
+        tags: $("add-tags").value.trim(),
+      });
+      $("add-title").value = "";
+      $("add-url").value = "";
+      $("add-tags").value = "";
+    });
+
+    function render(bookmarks, folders) {
+      const sel = $("folder-filter");
+      const prev = sel.value;
+      sel.innerHTML = `<option value="All">All Folders</option>`;
+      (folders || []).forEach((f) => {
+        const opt = document.createElement("option");
+        opt.value = f;
+        opt.textContent = f;
+        if (f === prev) opt.selected = true;
+        sel.appendChild(opt);
+      });
+
+      const list = $("bookmarks-list");
+      list.innerHTML = "";
+      if (!bookmarks || bookmarks.length === 0) {
+        list.innerHTML = `<div class="muted">No bookmarks match your filter.</div>`;
+        return;
+      }
+      bookmarks.forEach((bm) => {
+        const row = document.createElement("div");
+        row.className = "list-row";
+        row.innerHTML = `
+          <div class="list-main">
+            <div class="list-title"><a class="link" href="#"></a></div>
+            <div class="list-sub"></div>
+          </div>
+          <button class="btn sm danger">Delete</button>
+        `;
+        const a = row.querySelector("a");
+        a.textContent = bm.title || bm.url;
+        a.addEventListener("click", (e) => {
+          e.preventDefault();
+          send({ cmd: "navigate", url: bm.url });
+        });
+        row.querySelector(".list-sub").textContent = `[${bm.folder}] ${bm.url}${bm.tags ? " · #" + bm.tags : ""}`;
+        row.querySelector("button").addEventListener("click", () => {
+          send({ cmd: "remove_bookmark", url: null, id: bm.id });
+        });
+        list.appendChild(row);
+      });
+    }
+
+    window.__rpReceive = (msg) => {
+      if (msg.event === "bookmarks_data") render(msg.bookmarks, msg.folders);
+    };
+    refresh();
+  </script>
+</body>
+</html>

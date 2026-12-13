@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Goon Corner — Rustplorer</title>
+  <link rel="stylesheet" href="about_pages.css" />
+  <link rel="stylesheet" href="theme.css" />
+  <style>
+    body {
+      background: radial-gradient(circle at top right, #23113a 0%, #14121a 55%, #0e0d12 100%);
+      min-height: 100vh;
+    }
+    .gc-shell { max-width: 1180px; margin: 0 auto; padding: 28px 24px 64px; }
+    .gc-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      background: rgba(168, 85, 247, 0.1);
+      border: 1px solid rgba(192, 132, 252, 0.35);
+      border-radius: 14px;
+      padding: 18px 22px;
+      margin-bottom: 20px;
+    }
+    .gc-title { display: flex; align-items: center; gap: 12px; }
+    .gc-badge {
+      background: linear-gradient(135deg, #9333ea, #ec4899);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .gc-timer {
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 13px;
+      padding: 5px 11px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border-subtle);
+    }
+    .gc-timer.warn { border-color: #f59e0b; color: #fbbf24; }
+    .gc-tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .gc-tab-btn {
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      padding: 8px 16px;
+      border-radius: 9px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .gc-tab-btn.active {
+      background: linear-gradient(135deg, #7e22ce, #db2777);
+      border-color: transparent;
+      color: #fff;
+    }
+    .gc-grid-form {
+      display: grid;
+      grid-template-columns: 1.2fr 2fr 1fr 1.2fr auto;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 820px) { .gc-grid-form { grid-template-columns: 1fr; } }
+
+    .wall-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+    .wall-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+    .wall-grid.cols-1 { grid-template-columns: 1fr; }
+    .wall-pane {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      min-height: 330px;
+    }
+    .wall-pane-bar {
+      display: flex;
+      gap: 6px;
+      padding: 7px;
+      background: rgba(0, 0, 0, 0.28);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .wall-pane-bar input { flex: 1; padding: 5px 8px; font-size: 12px; }
+    .wall-frame { width: 100%; flex: 1; border: none; background: #0d0d12; min-height: 290px; }
+
+    .pin-gate {
+      max-width: 380px;
+      margin: 90px auto;
+      text-align: center;
+      padding: 28px;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="pin-gate" class="card pin-gate hidden">
+    <h2>🔒 Goon Corner Locked</h2>
+    <p class="muted">Enter your configured PIN to unlock the private stash.</p>
+    <input id="pin-input" class="input" type="password" placeholder="PIN code" style="width:100%;margin-bottom:12px;" />
+    <button id="btn-unlock" class="btn primary" style="width:100%;">Unlock</button>
+    <p id="pin-error" class="muted" style="color:#f87171;margin-top:10px;"></p>
+  </div>
+
+  <div id="gc-main" class="gc-shell">
+    <div class="gc-banner">
+      <div>
+        <div class="gc-title">
+          <h1 style="margin:0;font-size:22px;">🌙 Goon Corner</h1>
+          <span class="gc-badge">Isolated Container · Zero History</span>
+        </div>
+        <p class="muted" style="margin:6px 0 0;font-size:12.5px;">
+          Sandboxed WebContext partition. Stash entries never appear in normal bookmarks or omnibox suggestions.
+        </p>
+      </div>
+      <div class="actions-row">
+        <span id="touch-grass-timer" class="gc-timer" title="Session elapsed timer">Session: 00:00</span>
+        <button id="btn-panic" class="btn primary" title="Instant Boss-Key Decoy (F9)">Panic Decoy (F9)</button>
+        <button id="btn-shred" class="btn danger" title="Wipe corner stash & container data">Bonk / Shred Corner</button>
+      </div>
+    </div>
+
+    <div class="gc-tabs">
+      <button class="gc-tab-btn active" data-view="stash">Private Vault &amp; Stash</button>
+      <button class="gc-tab-btn" data-view="wall">Multi-View Split Wall</button>
+    </div>
+
+    <!-- Private Stash View -->
+    <div id="view-stash">
+      <div class="card">
+        <div class="gc-grid-form">
+          <input id="st-title" class="input" placeholder="Title" />
+          <input id="st-url" class="input" placeholder="https://..." />
+          <input id="st-cat" class="input" placeholder="Category (e.g. Streams)" value="Main Stash" />
+          <input id="st-notes" class="input" placeholder="Notes (optional)" />
+          <button id="btn-add-stash" class="btn primary">Save to Vault</button>
+        </div>
+
+        <div class="actions-row" style="margin-bottom:10px;justify-content:space-between;">
+          <div class="actions-row">
+            <select id="cat-filter" class="input"><option value="All">All Categories</option></select>
+            <input id="st-search" class="input" placeholder="Filter stash..." style="width:220px;" />
+          </div>
+          <span id="stash-count" class="muted" style="font-size:12px;">0 items</span>
+        </div>
+
+        <div id="stash-list"></div>
+      </div>
+    </div>
+
+    <!-- Multi-View Split Wall -->
+    <div id="view-wall" class="hidden">
+      <div class="card">
+        <div class="wall-toolbar">
+          <div class="actions-row">
+            <button id="btn-wall-2" class="btn sm primary">2-Pane Split</button>
+            <button id="btn-wall-4" class="btn sm">2×2 Grid (4 Panes)</button>
+            <button id="btn-wall-clear" class="btn sm">Clear All Panes</button>
+          </div>
+          <span class="muted" style="font-size:12px;">Tip: If a site blocks embedding via X-Frame-Options, click ↗ to launch it in an isolated Goon Corner tab.</span>
+        </div>
+        <div id="wall-grid" class="wall-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    const $ = (id) => document.getElementById(id);
+
+    let stash = [];
+    let goonConfig = { enabled: true, pin_code: "", touch_grass_minutes: 45 };
+    let unlocked = false;
+    let wallCount = 2;
+    const wallUrls = ["", "", "", ""];
+
+    // Touch Grass Timer
+    const startMs = Date.now();
+    setInterval(() => {
+      const secs = Math.floor((Date.now() - startMs) / 1000);
+      const mins = Math.floor(secs / 60);
+      const rem = secs % 60;
+      const el = $("touch-grass-timer");
+      const limit = goonConfig.touch_grass_minutes || 45;
+      el.textContent = `Session: ${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+      if (limit > 0 && mins >= limit) {
+        el.classList.add("warn");
+        el.textContent += " · Touch grass break?";
+      }
+    }, 1000);
+
+    // Sub-tabs
+    document.querySelectorAll(".gc-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".gc-tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const view = btn.dataset.view;
+        $("view-stash").classList.toggle("hidden", view !== "stash");
+        $("view-wall").classList.toggle("hidden", view !== "wall");
+        if (view === "wall") renderWall();
+      });
+    });
+
+    function renderWall() {
+      const grid = $("wall-grid");
+      grid.innerHTML = "";
+      for (let i = 0; i < wallCount; i++) {
+        const pane = document.createElement("div");
+        pane.className = "wall-pane";
+        pane.innerHTML = `
+          <div class="wall-pane-bar">
+            <input class="input" placeholder="Paste embed or URL for Pane ${i + 1}..." />
+            <button class="btn sm primary go-btn">Load</button>
+            <button class="btn sm pop-btn" title="Open in Isolated Tab">↗</button>
+          </div>
+          <iframe class="wall-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"></iframe>
+        `;
+        const inp = pane.querySelector("input");
+        const frame = pane.querySelector("iframe");
+        inp.value = wallUrls[i] || "";
+        if (wallUrls[i]) frame.src = wallUrls[i];
+
+        const loadUrl = () => {
+          let u = inp.value.trim();
+          if (!u) return;
+          if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+          wallUrls[i] = u;
+          inp.value = u;
+          frame.src = u;
+        };
+        pane.querySelector(".go-btn").addEventListener("click", loadUrl);
+        inp.addEventListener("keydown", (e) => { if (e.key === "Enter") loadUrl(); });
+        pane.querySelector(".pop-btn").addEventListener("click", () => {
+          const u = inp.value.trim();
+          if (u) send({ cmd: "new_tab", url: u, group_id: "goon_corner" });
+        });
+        grid.appendChild(pane);
+      }
+    }
+
+    $("btn-wall-2").addEventListener("click", () => {
+      wallCount = 2;
+      $("btn-wall-2").classList.add("primary");
+      $("btn-wall-4").classList.remove("primary");
+      renderWall();
+    });
+    $("btn-wall-4").addEventListener("click", () => {
+      wallCount = 4;
+      $("btn-wall-4").classList.add("primary");
+      $("btn-wall-2").classList.remove("primary");
+      renderWall();
+    });
+    $("btn-wall-clear").addEventListener("click", () => {
+      for (let i = 0; i < 4; i++) wallUrls[i] = "";
+      renderWall();
+    });
+
+    function renderStash() {
+      const catSel = $("cat-filter");
+      const prevCat = catSel.value;
+      const cats = Array.from(new Set(stash.map((s) => s.category))).sort();
+      catSel.innerHTML = `<option value="All">All Categories</option>`;
+      cats.forEach((c) => {
+        const opt = document.createElement("option");
+        opt.value = c;
+        opt.textContent = c;
+        if (c === prevCat) opt.selected = true;
+        catSel.appendChild(opt);
+      });
+
+      const q = $("st-search").value.trim().toLowerCase();
+      const cat = catSel.value;
+      const filtered = stash.filter((item) => {
+        if (cat !== "All" && item.category !== cat) return false;
+        if (!q) return true;
+        return (
+          item.title.toLowerCase().includes(q) ||
+          item.url.toLowerCase().includes(q) ||
+          item.notes.toLowerCase().includes(q)
+        );
+      });
+
+      $("stash-count").textContent = `${filtered.length} items`;
+      const list = $("stash-list");
+      list.innerHTML = "";
+      if (filtered.length === 0) {
+        list.innerHTML = `<div class="muted" style="padding:14px 4px;">Your vault is empty. Save links above for quick stealth launching.</div>`;
+        return;
+      }
+
+      filtered.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "list-row";
+        row.innerHTML = `
+          <div class="list-main">
+            <div class="list-title"></div>
+            <div class="list-sub"></div>
+          </div>
+          <div class="actions-row">
+            <button class="btn sm primary open-btn">Stealth Tab</button>
+            <button class="btn sm wall-send-btn">To Wall</button>
+            <button class="btn sm danger del-btn">✕</button>
+          </div>
+        `;
+        row.querySelector(".list-title").textContent = item.title;
+        row.querySelector(".list-sub").textContent = `[${item.category}] ${item.url}${item.notes ? " · " + item.notes : ""}`;
+        row.querySelector(".open-btn").addEventListener("click", () => {
+          send({ cmd: "new_tab", url: item.url, group_id: "goon_corner" });
+        });
+        row.querySelector(".wall-send-btn").addEventListener("click", () => {
+          const slot = wallUrls.findIndex((u) => !u);
+          wallUrls[slot >= 0 ? slot : 0] = item.url;
+          document.querySelector('[data-view="wall"]').click();
+        });
+        row.querySelector(".del-btn").addEventListener("click", () => {
+          send({ cmd: "delete_goon_stash", id: item.id });
+        });
+        list.appendChild(row);
+      });
+    }
+
+    $("btn-add-stash").addEventListener("click", () => {
+      let url = $("st-url").value.trim();
+      if (!url) return;
+      if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+      send({
+        cmd: "upsert_goon_stash",
+        title: $("st-title").value.trim() || url,
+        url,
+        category: $("st-cat").value.trim() || "Main Stash",
+        notes: $("st-notes").value.trim(),
+      });
+      $("st-title").value = "";
+      $("st-url").value = "";
+      $("st-notes").value = "";
+    });
+    $("cat-filter").addEventListener("change", renderStash);
+    $("st-search").addEventListener("input", renderStash);
+
+    $("btn-panic").addEventListener("click", () => send({ cmd: "toggle_panic_mode" }));
+    $("btn-shred").addEventListener("click", () => {
+      send({ cmd: "shred_goon_corner" });
+      for (let i = 0; i < 4; i++) wallUrls[i] = "";
+    });
+
+    $("btn-unlock").addEventListener("click", () => {
+      if ($("pin-input").value === (goonConfig.pin_code || "")) {
+        unlocked = true;
+        $("pin-gate").classList.add("hidden");
+        $("gc-main").classList.remove("hidden");
+      } else {
+        $("pin-error").textContent = "Incorrect PIN";
+      }
+    });
+    $("pin-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") $("btn-unlock").click();
+    });
+
+    window.__rpReceive = (msg) => {
+      if (msg.event === "goon_data") {
+        stash = msg.stash || [];
+        if (msg.config) goonConfig = msg.config;
+        if (goonConfig.pin_code && !unlocked) {
+          $("pin-gate").classList.remove("hidden");
+          $("gc-main").classList.add("hidden");
+          $("pin-input").focus();
+        } else {
+          $("pin-gate").classList.add("hidden");
+          $("gc-main").classList.remove("hidden");
+        }
+        renderStash();
+      }
+    };
+
+    send({ cmd: "list_goon_stash", category: null });
+  </script>
+</body>
+</html>

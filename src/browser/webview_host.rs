@@ -1,0 +1,459 @@
+use crate::browser::download_manager::ensure_unique_path;
+use crate::browser::events::AppEvent;
+use crate::browser::protocol::{handle_rustplorer_protocol, resolve_about_to_protocol, INJECT_PAGE_JS};
+use crate::config::AppConfig;
+use crate::core::adblock::AdBlocker;
+use crate::core::tabs::{GroupId, TabId};
+use crate::error::{BrowserError, Result};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use tao::event_loop::EventLoopProxy;
+use tao::window::{Window, WindowId};
+use tempfile::TempDir;
+use url::Url;
+use wry::dpi::{LogicalPosition, LogicalSize};
+use wry::{Rect, WebContext, WebView, WebViewBuilder};
+
+#[cfg(target_os = "linux")]
+use tao::platform::unix::WindowExtUnix;
+#[cfg(target_os = "linux")]
+use wry::WebViewBuilderExtUnix;
+#[cfg(target_os = "windows")]
+use wry::{MemoryUsageLevel, WebViewBuilderExtWindows, WebViewExtWindows};
+
+/// Shared synchronous policy read inside `wry` navigation handlers.
+#[derive(Debug, Clone)]
+pub struct NavPolicy {
+    pub adblock: Arc<AdBlocker>,
+    pub adblock_enabled: bool,
+    pub https_only: bool,
+    pub whitelisted_hosts: HashSet<String>,
+    pub https_exceptions: HashSet<String>,
+    pub downloads_dir: PathBuf,
+}
+
+/// Manages `wry::WebContext` storage partitions for default, container groups, and private browsing.
+pub struct ContextPool {
+    default_ctx: WebContext,
+    container_ctxs: HashMap<GroupId, WebContext>,
+    containers_base_dir: PathBuf,
+    private_ctx: Option<(WebContext, TempDir)>,
+}
+
+impl ContextPool {
+    pub fn new(default_dir: PathBuf, containers_base_dir: PathBuf) -> Self {
+        Self {
+            default_ctx: WebContext::new(Some(default_dir)),
+            container_ctxs: HashMap::new(),
+            containers_base_dir,
+            private_ctx: None,
+        }
+    }
+
+    pub fn new_private() -> Result<Self> {
+        let temp_dir = tempfile::tempdir()?;
+        let ctx = WebContext::new(Some(temp_dir.path().to_path_buf()));
+        Ok(Self {
+            default_ctx: WebContext::new(Some(temp_dir.path().to_path_buf())),
+            container_ctxs: HashMap::new(),
+            containers_base_dir: temp_dir.path().to_path_buf(),
+            private_ctx: Some((ctx, temp_dir)),
+        })
+    }
+
+    pub fn context_for_group(&mut self, group_id: Option<&str>, is_private: bool) -> &mut WebContext {
+        if is_private {
+            if let Some((ref mut ctx, _)) = self.private_ctx {
+                return ctx;
+            }
+            return &mut self.default_ctx;
+        }
+        match group_id {
+            Some(gid) if !gid.is_empty() => {
+                if !self.container_ctxs.contains_key(gid) {
+                    let dir = self.containers_base_dir.join(sanitize_dir_segment(gid));
+                    let _ = std::fs::create_dir_all(&dir);
+                    self.container_ctxs
+                        .insert(gid.to_string(), WebContext::new(Some(dir)));
+                }
+                self.container_ctxs
+                    .get_mut(gid)
+                    .unwrap_or(&mut self.default_ctx)
+            }
+            _ => &mut self.default_ctx,
+        }
+    }
+
+    /// Drops a container's WebContext and deletes its on-disk partition directory.
+    pub fn shred_container(&mut self, group_id: &str) {
+        self.container_ctxs.remove(group_id);
+        let dir = self.containers_base_dir.join(sanitize_dir_segment(group_id));
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Drops in-memory `WebContext` handles for container partitions that currently have zero loaded WebViews.
+    pub fn prune_idle_containers(&mut self, active_group_ids: &HashSet<String>) {
+        self.container_ctxs
+            .retain(|gid, _| active_group_ids.contains(gid));
+    }
+}
+
+/// Switches WebView2 memory target level between Low (background) and Normal (active).
+pub fn set_webview_low_memory(wv: &WebView, low: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        let level = if low {
+            MemoryUsageLevel::Low
+        } else {
+            MemoryUsageLevel::Normal
+        };
+        let _ = wv.set_memory_usage_level(level);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (wv, low);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn memory_saver_browser_args(block_autoplay: bool, max_loaded_tabs: usize) -> String {
+    let proc_limit = match max_loaded_tabs {
+        1..=2 => 2,
+        3..=4 => 3,
+        _ => 4,
+    };
+    let mut args = format!(
+        "--renderer-process-limit={proc_limit} \
+         --process-per-site \
+         --js-flags=\"--max-old-space-size=256 --optimize-for-size\" \
+         --disk-cache-size=33554432 \
+         --media-cache-size=16777216 \
+         --disable-features=BackForwardCache,Prerender2,OptimizationHints,Translate,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,CalculateNativeWinOcclusion \
+         --enable-features=AutomaticLazyFrameLoading,LazyImageLoading,IntensiveWakeUpThrottling,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes \
+         --disable-background-networking \
+         --disable-extensions \
+         --disable-sync \
+         --disable-component-update \
+         --disable-domain-reliability \
+         --disable-breakpad \
+         --disable-speech-api \
+         --disable-gpu-shader-disk-cache \
+         --no-pings"
+    );
+    if block_autoplay {
+        args.push_str(" --autoplay-policy=document-user-activation-required");
+    }
+    args
+}
+
+fn sanitize_dir_segment(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Builds the full-window Chrome UI WebView.
+pub fn build_chrome_webview(
+    window: &Window,
+    window_id: WindowId,
+    ctx_pool: &mut ContextPool,
+    config: Arc<RwLock<AppConfig>>,
+    user_chrome_css: Arc<String>,
+    proxy: EventLoopProxy<AppEvent>,
+) -> Result<WebView> {
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let bounds = Rect {
+        position: LogicalPosition::new(0.0, 0.0).into(),
+        size: LogicalSize::new(size.width.max(100.0), size.height.max(100.0)).into(),
+    };
+
+    let ctx = ctx_pool.context_for_group(None, false);
+    let cfg_proto = config.clone();
+    let css_proto = user_chrome_css.clone();
+    #[cfg(target_os = "windows")]
+    let browser_args = {
+        let cfg = config.read().unwrap_or_else(|e| e.into_inner());
+        memory_saver_browser_args(cfg.tabs.block_background_autoplay, cfg.tabs.max_loaded_tabs)
+    };
+
+    let builder = WebViewBuilder::with_web_context(ctx)
+        .with_bounds(bounds)
+        .with_url("rustplorer://chrome/index.html")
+        .with_devtools(true)
+        .with_clipboard(true)
+        .with_custom_protocol("rustplorer".to_string(), move |_id, req| {
+            let cfg_guard = cfg_proto.read().unwrap_or_else(|e| e.into_inner());
+            handle_rustplorer_protocol(req, &cfg_guard, &css_proto)
+        })
+        .with_ipc_handler(move |req| {
+            let _ = proxy.send_event(AppEvent::ChromeIpc {
+                window_id,
+                raw: req.body().clone(),
+            });
+        });
+
+    #[cfg(target_os = "windows")]
+    let builder = builder
+        .with_browser_accelerator_keys(false)
+        .with_additional_browser_args(browser_args);
+
+    let wv = build_child_platform(builder, window)?;
+    set_webview_low_memory(&wv, true);
+    Ok(wv)
+}
+
+/// Builds a content tab WebView inside `window` using the container's `WebContext`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_tab_webview(
+    window: &Window,
+    window_id: WindowId,
+    tab_id: &TabId,
+    initial_url: &str,
+    group_id: Option<&str>,
+    is_private: bool,
+    is_muted: bool,
+    bounds: Rect,
+    visible: bool,
+    ctx_pool: &mut ContextPool,
+    config: Arc<RwLock<AppConfig>>,
+    nav_policy: Arc<RwLock<NavPolicy>>,
+    user_content_css: &str,
+    proxy: EventLoopProxy<AppEvent>,
+) -> Result<WebView> {
+    let resolved_url = resolve_about_to_protocol(initial_url);
+    #[cfg(target_os = "windows")]
+    let browser_args = {
+        let cfg = config.read().unwrap_or_else(|e| e.into_inner());
+        memory_saver_browser_args(cfg.tabs.block_background_autoplay, cfg.tabs.max_loaded_tabs)
+    };
+    let ctx = ctx_pool.context_for_group(group_id, is_private);
+
+    let cfg_proto = config.clone();
+    let tid_ipc = tab_id.clone();
+    let proxy_ipc = proxy.clone();
+
+    let tid_title = tab_id.clone();
+    let proxy_title = proxy.clone();
+
+    let tid_load = tab_id.clone();
+    let proxy_load = proxy.clone();
+
+    let proxy_new_win = proxy.clone();
+
+    let tid_nav = tab_id.clone();
+    let nav_policy_clone = nav_policy.clone();
+    let proxy_nav = proxy.clone();
+
+    let initial_host = Url::parse(initial_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_default();
+    let top_host = Arc::new(RwLock::new(initial_host));
+
+    let dl_policy = nav_policy.clone();
+    let proxy_dl_start = proxy.clone();
+    let proxy_dl_done = proxy.clone();
+
+    let init_script = build_init_script(tab_id, is_muted, &nav_policy, user_content_css);
+
+    let mut builder = WebViewBuilder::with_web_context(ctx)
+        .with_bounds(bounds)
+        .with_visible(visible)
+        .with_url(&resolved_url)
+        .with_devtools(true)
+        .with_clipboard(true)
+        .with_hotkeys_zoom(false)
+        .with_initialization_script(&init_script)
+        .with_custom_protocol("rustplorer".to_string(), move |_id, req| {
+            let cfg_guard = cfg_proto.read().unwrap_or_else(|e| e.into_inner());
+            handle_rustplorer_protocol(req, &cfg_guard, "")
+        })
+        .with_ipc_handler(move |req| {
+            let _ = proxy_ipc.send_event(AppEvent::ContentIpc {
+                window_id,
+                tab_id: tid_ipc.clone(),
+                origin_url: req.uri().to_string(),
+                raw: req.body().clone(),
+            });
+        })
+        .with_document_title_changed_handler(move |title| {
+            let _ = proxy_title.send_event(AppEvent::TitleChanged {
+                window_id,
+                tab_id: tid_title.clone(),
+                title,
+            });
+        })
+        .with_on_page_load_handler(move |event, url| {
+            let _ = proxy_load.send_event(AppEvent::PageLoad {
+                window_id,
+                tab_id: tid_load.clone(),
+                event,
+                url,
+            });
+        })
+        .with_new_window_req_handler(move |url| {
+            let _ = proxy_new_win.send_event(AppEvent::NewWindowReq { window_id, url });
+            false
+        })
+        .with_navigation_handler(move |url| {
+            let lower = url.to_ascii_lowercase();
+            if lower.starts_with("rustplorer://")
+                || lower.starts_with("http://rustplorer.")
+                || lower.starts_with("https://rustplorer.")
+                || lower.starts_with("data:")
+                || lower.starts_with("blob:")
+                || lower.starts_with("file://")
+                || lower.starts_with("about:")
+            {
+                return true;
+            }
+
+            let policy = nav_policy_clone.read().unwrap_or_else(|e| e.into_inner());
+            let req_host = Url::parse(&url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .unwrap_or_default();
+
+            let current_page_host = top_host.read().unwrap_or_else(|e| e.into_inner()).clone();
+            let effective_page_host = if current_page_host.is_empty() {
+                req_host.clone()
+            } else {
+                current_page_host
+            };
+
+            let is_whitelisted =
+                !effective_page_host.is_empty() && policy.whitelisted_hosts.contains(&effective_page_host);
+            if policy.adblock_enabled
+                && policy
+                    .adblock
+                    .should_block(&url, &effective_page_host, is_whitelisted)
+            {
+                let _ = proxy_nav.send_event(AppEvent::AdBlocked {
+                    window_id,
+                    tab_id: tid_nav.clone(),
+                });
+                return false;
+            }
+
+            if policy.https_only
+                && lower.starts_with("http://")
+                && !is_local_host(&req_host)
+                && !policy.https_exceptions.contains(&req_host)
+            {
+                let _ = proxy_nav.send_event(AppEvent::HttpsBlocked {
+                    window_id,
+                    tab_id: tid_nav.clone(),
+                    target_url: url,
+                    host: req_host,
+                });
+                return false;
+            }
+
+            if !req_host.is_empty() {
+                let mut h_guard = top_host.write().unwrap_or_else(|e| e.into_inner());
+                *h_guard = req_host;
+            }
+
+            true
+        })
+        .with_download_started_handler(move |url, download_path| {
+            let policy = dl_policy.read().unwrap_or_else(|e| e.into_inner());
+            let filename = download_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("download")
+                .to_string();
+            let dest = ensure_unique_path(&policy.downloads_dir, &filename);
+            *download_path = dest.clone();
+            let _ = proxy_dl_start.send_event(AppEvent::DownloadStarted {
+                window_id,
+                url,
+                path: dest,
+            });
+            true
+        })
+        .with_download_completed_handler(move |url, path, succeeded| {
+            let _ = proxy_dl_done.send_event(AppEvent::DownloadCompleted {
+                window_id,
+                url,
+                path,
+                succeeded,
+            });
+        });
+
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder
+            .with_browser_accelerator_keys(false)
+            .with_additional_browser_args(browser_args);
+    }
+
+    if is_private {
+        builder = builder.with_incognito(true);
+    }
+
+    build_child_platform(builder, window)
+}
+
+fn build_child_platform(builder: WebViewBuilder<'_>, window: &Window) -> Result<WebView> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        builder
+            .build_as_child(window)
+            .map_err(|e| BrowserError::WebView(e.to_string()))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let vbox = window.default_vbox().ok_or_else(|| {
+            BrowserError::WebView("Linux GTK window missing default_vbox".into())
+        })?;
+        builder
+            .build_gtk(vbox)
+            .map_err(|e| BrowserError::WebView(e.to_string()))
+    }
+}
+
+fn build_init_script(
+    tab_id: &str,
+    is_muted: bool,
+    nav_policy: &Arc<RwLock<NavPolicy>>,
+    user_content_css: &str,
+) -> String {
+    let policy = nav_policy.read().unwrap_or_else(|e| e.into_inner());
+    let domains_json =
+        serde_json::to_string(&policy.adblock.blocked_domains_list()).unwrap_or_else(|_| "[]".into());
+    let css_json = serde_json::to_string(user_content_css).unwrap_or_else(|_| "\"\"".into());
+    let tab_json = serde_json::to_string(tab_id).unwrap_or_else(|_| "\"\"".into());
+    let enabled = policy.adblock_enabled;
+
+    format!(
+        "window.__RP_TAB_ID = {tab_json};\n\
+         window.__RP_TAB_MUTED = {is_muted};\n\
+         window.__RP_ADBLOCK_ENABLED = {enabled};\n\
+         window.__RP_ADBLOCK_DOMAINS = {domains_json};\n\
+         window.__RP_USER_CONTENT_CSS = {css_json};\n\
+         {INJECT_PAGE_JS}"
+    )
+}
+
+fn is_local_host(host: &str) -> bool {
+    host == "localhost"
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host.ends_with(".local")
+        || host.ends_with(".localhost")
+}
+
+/// Checks whether a file path is non-empty (helper for clean optional path checks).
+pub fn path_exists_non_empty(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && path.exists()
+}

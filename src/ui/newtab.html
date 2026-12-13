@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>New Tab — Rustplorer</title>
+  <link rel="stylesheet" href="about_pages.css" />
+  <link rel="stylesheet" href="theme.css" />
+  <style>
+    body { min-height: 100vh; background-size: cover; background-position: center; }
+    .nt-wrap { max-width: 860px; margin: 0 auto; padding: 64px 24px; }
+    .nt-brand { text-align: center; margin-bottom: 28px; }
+    .nt-brand h1 { font-size: 32px; margin: 0 0 6px; letter-spacing: -0.02em; }
+    .nt-search { display: flex; gap: 8px; max-width: 620px; margin: 0 auto 42px; }
+    .nt-search input { flex: 1; height: 46px; font-size: 15px; border-radius: 12px; padding: 0 16px; }
+    .section-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 14px; margin-bottom: 36px; }
+    .tile { background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 16px 12px; text-align: center; cursor: pointer; position: relative; text-decoration: none; color: inherit; transition: transform 0.12s ease, border-color 0.12s ease; }
+    .tile:hover { transform: translateY(-2px); border-color: var(--rp-accent); }
+    .tile-icon { font-size: 26px; margin-bottom: 8px; }
+    .tile-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tile-del { position: absolute; top: 6px; right: 6px; border: none; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px; display: none; }
+    .tile:hover .tile-del { display: block; }
+  </style>
+</head>
+<body>
+  <div class="nt-wrap">
+    <div class="nt-brand">
+      <h1>🦀 Rustplorer</h1>
+      <p class="muted">Fast, private, keyboard-first browsing</p>
+    </div>
+
+    <form id="search-form" class="nt-search">
+      <input id="search-box" class="input" type="text" placeholder="Search the web or enter URL (@yt, @gh, @w)..." autofocus />
+      <button class="btn primary" type="submit">Go</button>
+    </form>
+
+    <div class="section-title">
+      <span>Pinned Shortcuts</span>
+      <button id="btn-add-tile" class="btn sm">+ Add Shortcut</button>
+    </div>
+    <div id="speed-dial" class="grid"></div>
+
+    <div class="section-title"><span>Recent Sites</span></div>
+    <div id="recent-list" class="card"></div>
+  </div>
+
+  <script>
+    const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    let currentCfg = null;
+
+    $("search-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = document.getElementById("search-box").value.trim();
+      if (q) send({ cmd: "navigate", url: q });
+    });
+    function $(id) { return document.getElementById(id); }
+
+    $("btn-add-tile").addEventListener("click", () => {
+      const title = prompt("Shortcut Name:");
+      if (!title) return;
+      const url = prompt("URL (e.g. https://rust-lang.org):");
+      if (!url) return;
+      const icon = prompt("Emoji Icon (optional):", "🌐") || "🌐";
+      send({ cmd: "add_speed_dial", title, url, icon });
+    });
+
+    window.__rpReceive = (msg) => {
+      if (msg.event === "new_tab_data") {
+        currentCfg = msg.config;
+        document.body.classList.toggle("theme-light", msg.config.appearance.theme === "light");
+        if (msg.config.general.newtab_wallpaper) {
+          document.body.style.backgroundImage = `linear-gradient(rgba(18,18,24,0.72), rgba(18,18,24,0.86)), url('${msg.config.general.newtab_wallpaper}')`;
+        }
+        const grid = $("speed-dial");
+        grid.innerHTML = "";
+        (msg.config.general.pinned_shortcuts || []).forEach((s) => {
+          const card = document.createElement("div");
+          card.className = "tile";
+          card.innerHTML = `<button class="tile-del" title="Remove">✕</button><div class="tile-icon">${s.icon || "🌐"}</div><div class="tile-title"></div>`;
+          card.querySelector(".tile-title").textContent = s.title;
+          card.addEventListener("click", (e) => {
+            if (e.target.classList.contains("tile-del")) {
+              e.stopPropagation();
+              send({ cmd: "remove_speed_dial", url: s.url });
+            } else {
+              send({ cmd: "navigate", url: s.url });
+            }
+          });
+          grid.appendChild(card);
+        });
+
+        const recent = $("recent-list");
+        recent.innerHTML = "";
+        if (!msg.recent || msg.recent.length === 0) {
+          recent.innerHTML = `<div class="muted">No recent history yet.</div>`;
+        } else {
+          msg.recent.forEach((r) => {
+            const row = document.createElement("div");
+            row.className = "list-row";
+            row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><button class="btn sm">Open</button>`;
+            row.querySelector(".list-title").textContent = r.title || r.url;
+            row.querySelector(".list-sub").textContent = r.url;
+            row.querySelector("button").addEventListener("click", () => send({ cmd: "navigate", url: r.url }));
+            recent.appendChild(row);
+          });
+        }
+      }
+    };
+    send({ cmd: "get_new_tab_data" });
+  </script>
+</body>
+</html>

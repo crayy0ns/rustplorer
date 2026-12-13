@@ -1,0 +1,42 @@
+[package]
+name = "rustplorer"
+version = "0.1.0"
+edition = "2021"
+description = "A fast, privacy-focused, Firefox-inspired desktop web browser in Rust"
+authors = ["Rustplorer Contributors"]
+
+[lib]
+name = "rustplorer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustplorer"
+path = "src/main.rs"
+
+[dependencies]
+tao = "0.33"
+wry = { version = "0.51", features = ["devtools", "transparent"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+futures-util = "0.3"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+directories = "5"
+tempfile = "3"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+open = "5"
+arboard = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+xcap = "0.4"
+rfd = "0.15"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"

@@ -1,0 +1,729 @@
+(() => {
+  if (window.__rpInjected) return;
+  window.__rpInjected = true;
+
+  const TAB_ID = window.__RP_TAB_ID || "";
+  const isTopFrame = (() => {
+    try {
+      return window.self === window.top;
+    } catch (_) {
+      return false;
+    }
+  })();
+
+  const post = (payload) => {
+    if (window.ipc && typeof window.ipc.postMessage === "function") {
+      window.ipc.postMessage(JSON.stringify(payload));
+    }
+  };
+
+  // 1. Inject custom userContent.css & cosmetic ad-hiding if enabled
+  const injectUserCss = () => {
+    const parent = document.head || document.documentElement;
+    if (!parent) return;
+    if (window.__RP_USER_CONTENT_CSS) {
+      if (!document.getElementById("rustplorer-user-content-css")) {
+        const style = document.createElement("style");
+        style.id = "rustplorer-user-content-css";
+        style.textContent = window.__RP_USER_CONTENT_CSS;
+        parent.appendChild(style);
+      }
+    }
+    if (
+      window.__RP_ADBLOCK_ENABLED &&
+      !location.protocol.startsWith("rustplorer") &&
+      !location.hostname.startsWith("rustplorer.") &&
+      !document.getElementById("rp-cosmetic-adblock")
+    ) {
+      const adCss = document.createElement("style");
+      adCss.id = "rp-cosmetic-adblock";
+      adCss.textContent = `
+        ins.adsbygoogle, [id^="google_ads_iframe"], [id^="div-gpt-ad"],
+        .adsbygoogle, .ad-banner, .ad-container, .advertisement,
+        [data-ad-slot], [aria-label="advertisement"], .taboola-widget, .outbrain-widget {
+          display: none !important;
+        }
+      `;
+      parent.appendChild(adCss);
+    }
+  };
+
+  // Next-Gen Force Dark Mode + Picture-in-Picture helpers
+  window.__rpSetForceDark = (enabled) => {
+    const existing = document.getElementById("rp-force-dark");
+    if (!enabled) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (
+      location.protocol.startsWith("rustplorer") ||
+      location.hostname.startsWith("rustplorer.")
+    ) {
+      return;
+    }
+    if (!existing) {
+      const st = document.createElement("style");
+      st.id = "rp-force-dark";
+      st.textContent = `
+        html { filter: invert(0.92) hue-rotate(180deg) !important; background: #111 !important; }
+        img, video, picture, canvas, svg image, [style*="background-image"] {
+          filter: invert(1) hue-rotate(180deg) !important;
+        }
+      `;
+      (document.head || document.documentElement)?.appendChild(st);
+    }
+  };
+
+  window.__rpTogglePip = async () => {
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        return;
+      }
+      const videos = Array.from(document.querySelectorAll("video"));
+      const target = videos.find((v) => !v.paused && !v.ended) || videos[0];
+      if (!target) {
+        post({ cmd: "page_toast", message: "No video found on this page for Picture-in-Picture" });
+        return;
+      }
+      if (target.disablePictureInPicture) target.disablePictureInPicture = false;
+      await target.requestPictureInPicture();
+    } catch (_) {
+      post({ cmd: "page_toast", message: "Picture-in-Picture unavailable on this video" });
+    }
+  };
+
+  // 2. Network-level JS Ad/Tracker Blocker (batched IPC reporting)
+  const blockedDomains = new Set(window.__RP_ADBLOCK_DOMAINS || []);
+  let pendingBlocked = 0;
+  let flushTimer = null;
+
+  const queueBlockedIncrement = () => {
+    pendingBlocked += 1;
+    if (!flushTimer) {
+      flushTimer = setTimeout(() => {
+        const count = pendingBlocked;
+        pendingBlocked = 0;
+        flushTimer = null;
+        if (count > 0) {
+          post({ cmd: "page_blocked_increment", tab_id: TAB_ID, count });
+        }
+      }, 1500);
+    }
+  };
+
+  const shouldBlockUrl = (urlStr) => {
+    if (!window.__RP_ADBLOCK_ENABLED || !urlStr) return false;
+    try {
+      const u = new URL(urlStr, location.href);
+      if (u.hostname === location.hostname) return false;
+      const host = u.hostname.toLowerCase();
+      if (blockedDomains.has(host)) return true;
+      const parts = host.split(".");
+      for (let i = 1; i < parts.length - 1; i++) {
+        if (blockedDomains.has(parts.slice(i).join("."))) return true;
+      }
+    } catch (_) {}
+    return false;
+  };
+
+  if (window.__RP_ADBLOCK_ENABLED && blockedDomains.size > 0) {
+    const origFetch = window.fetch;
+    if (typeof origFetch === "function") {
+      window.fetch = function (input) {
+        const url = typeof input === "string" ? input : input?.url || "";
+        if (shouldBlockUrl(url)) {
+          queueBlockedIncrement();
+          return Promise.reject(new TypeError("Blocked by Rustplorer Privacy Shield"));
+        }
+        return origFetch.apply(this, arguments);
+      };
+    }
+
+    const origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (_method, url) {
+      if (shouldBlockUrl(String(url))) {
+        this.__rpBlocked = true;
+        queueBlockedIncrement();
+      } else {
+        this.__rpBlocked = false;
+      }
+      return origOpen.apply(this, arguments);
+    };
+    const origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function () {
+      if (this.__rpBlocked) {
+        this.abort();
+        return;
+      }
+      return origSend.apply(this, arguments);
+    };
+
+    if (navigator.sendBeacon) {
+      const origBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = function (url, data) {
+        if (shouldBlockUrl(String(url))) {
+          queueBlockedIncrement();
+          return false;
+        }
+        return origBeacon(url, data);
+      };
+    }
+  }
+
+  // Only run UI/meta/media/navigation/shortcut hooks in the top frame!
+  if (!isTopFrame) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", injectUserCss, { once: true });
+    } else {
+      injectUserCss();
+    }
+    return;
+  }
+
+  // 3. Persistent Tab Mute & Event-Driven Meta Reporting (Zero setInterval polling)
+  let isTabMuted = Boolean(window.__RP_TAB_MUTED);
+  let lastFavicon = "";
+  let lastAudio = false;
+  let lastMixed = false;
+  let lastDomReady = false;
+  let metaScheduled = false;
+
+  const enforceMuteOnMedia = (el) => {
+    if (el && (el.tagName === "AUDIO" || el.tagName === "VIDEO")) {
+      if (el.muted !== isTabMuted) {
+        el.muted = isTabMuted;
+      }
+    }
+  };
+
+  const enforceMuteAll = () => {
+    document.querySelectorAll("audio, video").forEach(enforceMuteOnMedia);
+  };
+
+  const computeAndReportMeta = () => {
+    metaScheduled = false;
+    let favicon = "";
+    const iconLink = document.querySelector(
+      'link[rel="icon"], link[rel="shortcut icon"], link[rel~="icon"]'
+    );
+    if (iconLink && iconLink.href) {
+      favicon = iconLink.href;
+    } else if (location.protocol.startsWith("http")) {
+      favicon = `${location.origin}/favicon.ico`;
+    }
+    if (favicon.length > 8192) {
+      favicon = "";
+    }
+
+    let mixed = false;
+    if (location.protocol === "https:") {
+      if (
+        document.querySelector(
+          "img[src^='http://'], script[src^='http://'], iframe[src^='http://']"
+        )
+      ) {
+        mixed = true;
+      }
+    }
+
+    let audioPlaying = false;
+    document.querySelectorAll("audio, video").forEach((m) => {
+      if (!m.paused && !m.ended && !m.muted && m.volume > 0) {
+        audioPlaying = true;
+      }
+    });
+
+    const domReady = document.readyState !== "loading";
+    if (
+      favicon !== lastFavicon ||
+      audioPlaying !== lastAudio ||
+      mixed !== lastMixed ||
+      domReady !== lastDomReady
+    ) {
+      lastFavicon = favicon;
+      lastAudio = audioPlaying;
+      lastMixed = mixed;
+      lastDomReady = domReady;
+      post({
+        cmd: "page_meta",
+        tab_id: TAB_ID,
+        favicon: favicon || null,
+        audio_playing: audioPlaying,
+        mixed_content: mixed,
+        dom_ready: domReady,
+      });
+    }
+  };
+
+  const scheduleMeta = () => {
+    if (metaScheduled) return;
+    metaScheduled = true;
+    setTimeout(computeAndReportMeta, 120);
+  };
+
+  window.__rpSetMuted = (muted) => {
+    isTabMuted = !!muted;
+    enforceMuteAll();
+    scheduleMeta();
+  };
+
+  // Capture media playback/volume events so SPAs like YouTube cannot unmute a muted tab
+  document.addEventListener(
+    "play",
+    (e) => {
+      if (isTabMuted) enforceMuteOnMedia(e.target);
+      scheduleMeta();
+    },
+    true
+  );
+  document.addEventListener("pause", scheduleMeta, true);
+  document.addEventListener("ended", scheduleMeta, true);
+  document.addEventListener(
+    "volumechange",
+    (e) => {
+      if (isTabMuted) enforceMuteOnMedia(e.target);
+      scheduleMeta();
+    },
+    true
+  );
+
+  // 4. SPA Navigation Tracking (pushState / replaceState / popstate)
+  let lastReportedHref = location.href;
+  const reportSpaUrl = () => {
+    const href = location.href;
+    if (href && href !== lastReportedHref) {
+      lastReportedHref = href;
+      post({
+        cmd: "page_spa_nav",
+        tab_id: TAB_ID,
+        url: href,
+        title: document.title || "",
+      });
+      scheduleMeta();
+    }
+  };
+
+  const origPushState = history.pushState;
+  history.pushState = function () {
+    const ret = origPushState.apply(this, arguments);
+    reportSpaUrl();
+    return ret;
+  };
+  const origReplaceState = history.replaceState;
+  history.replaceState = function () {
+    const ret = origReplaceState.apply(this, arguments);
+    reportSpaUrl();
+    return ret;
+  };
+  window.addEventListener("popstate", reportSpaUrl);
+  window.addEventListener("hashchange", reportSpaUrl);
+  window.addEventListener("yt-navigate-finish", reportSpaUrl);
+
+  // 5. Find-in-Page Highlighter
+  let findMatches = [];
+  let findIndex = -1;
+
+  const ensureFindStyle = () => {
+    if (document.getElementById("rp-find-style")) return;
+    const st = document.createElement("style");
+    st.id = "rp-find-style";
+    st.textContent = `
+      mark.rp-find-match { background: #fde047; color: #111; border-radius: 2px; padding: 0 1px; }
+      mark.rp-find-match.rp-find-active { background: #ff7139; color: #fff; outline: 2px solid #fff; }
+      mark.rp-find-match.rp-find-dim { background: transparent; color: inherit; }
+    `;
+    (document.head || document.documentElement).appendChild(st);
+  };
+
+  window.__rpFindClear = () => {
+    findMatches.forEach((mark) => {
+      const parent = mark.parentNode;
+      if (parent) {
+        parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+        parent.normalize();
+      }
+    });
+    findMatches = [];
+    findIndex = -1;
+    post({ cmd: "page_find_result", tab_id: TAB_ID, current: 0, total: 0 });
+  };
+
+  const activateFindMatch = (idx) => {
+    if (findMatches.length === 0) return;
+    findMatches.forEach((m) => m.classList.remove("rp-find-active"));
+    findIndex = ((idx % findMatches.length) + findMatches.length) % findMatches.length;
+    const target = findMatches[findIndex];
+    target.classList.add("rp-find-active");
+    target.classList.remove("rp-find-dim");
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    post({
+      cmd: "page_find_result",
+      tab_id: TAB_ID,
+      current: findIndex + 1,
+      total: findMatches.length,
+    });
+  };
+
+  window.__rpFind = (query, opts = {}) => {
+    window.__rpFindClear();
+    if (!query || !document.body) return;
+    ensureFindStyle();
+
+    const q = opts.caseSensitive ? query : query.toLowerCase();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const tag = node.parentElement?.tagName;
+        if (!tag || ["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "INPUT"].includes(tag)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return node.nodeValue && node.nodeValue.trim()
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_SKIP;
+      },
+    });
+
+    const nodes = [];
+    let n;
+    while ((n = walker.nextNode())) nodes.push(n);
+
+    for (const textNode of nodes) {
+      const val = textNode.nodeValue || "";
+      const hay = opts.caseSensitive ? val : val.toLowerCase();
+      let start = 0;
+      let pos = hay.indexOf(q, start);
+      if (pos === -1) continue;
+
+      const frag = document.createDocumentFragment();
+      while (pos !== -1) {
+        if (pos > start) frag.appendChild(document.createTextNode(val.slice(start, pos)));
+        const mark = document.createElement("mark");
+        mark.className = "rp-find-match" + (opts.highlightAll === false ? " rp-find-dim" : "");
+        mark.textContent = val.slice(pos, pos + query.length);
+        frag.appendChild(mark);
+        findMatches.push(mark);
+        start = pos + query.length;
+        pos = hay.indexOf(q, start);
+      }
+      if (start < val.length) frag.appendChild(document.createTextNode(val.slice(start)));
+      textNode.parentNode?.replaceChild(frag, textNode);
+    }
+
+    if (findMatches.length > 0) {
+      activateFindMatch(0);
+    } else {
+      post({ cmd: "page_find_result", tab_id: TAB_ID, current: 0, total: 0 });
+    }
+  };
+
+  window.__rpFindNext = () => activateFindMatch(findIndex + 1);
+  window.__rpFindPrev = () => activateFindMatch(findIndex - 1);
+
+  // 6. Reader Mode Article Extractor
+  window.__rpExtractReader = () => {
+    const candidates = Array.from(
+      document.querySelectorAll(
+        "article, main, [role='main'], .post-content, .article-body, .entry-content"
+      )
+    );
+    let bestEl = candidates[0] || null;
+    if (!bestEl) {
+      let bestScore = 0;
+      document.querySelectorAll("div, section").forEach((el) => {
+        const len = (el.innerText || "").trim().length;
+        const pCount = el.querySelectorAll("p").length;
+        const score = len + pCount * 120;
+        if (score > bestScore && len > 250) {
+          bestScore = score;
+          bestEl = el;
+        }
+      });
+    }
+    const sourceEl = bestEl || document.body;
+    const clone = sourceEl.cloneNode(true);
+    clone
+      .querySelectorAll(
+        "script, style, nav, aside, footer, header, form, iframe, .ads, .advertisement"
+      )
+      .forEach((el) => el.remove());
+
+    const bylineEl = document.querySelector(
+      "[rel='author'], .author, .byline, meta[name='author']"
+    );
+    const byline = bylineEl ? (bylineEl.content || bylineEl.textContent || "").trim() : "";
+    const siteMeta = document.querySelector("meta[property='og:site_name']");
+    const siteName = siteMeta ? siteMeta.content : location.hostname;
+
+    post({
+      cmd: "page_reader_extracted",
+      tab_id: TAB_ID,
+      article: {
+        title: document.title || location.hostname,
+        byline,
+        site_name: siteName,
+        content_html: clone.innerHTML,
+        text_length: (clone.textContent || "").trim().length,
+        source_url: location.href,
+      },
+    });
+  };
+
+  // 7. Region Screenshot Overlay Selector
+  window.__rpStartRegionSelect = () => {
+    if (document.getElementById("rp-region-overlay")) return;
+    const overlay = document.createElement("div");
+    overlay.id = "rp-region-overlay";
+    overlay.style.cssText =
+      "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,0.32);cursor:crosshair;";
+    const box = document.createElement("div");
+    box.style.cssText =
+      "position:fixed;border:2px dashed #ff7139;background:rgba(255,113,57,0.14);display:none;pointer-events:none;";
+    overlay.appendChild(box);
+    document.documentElement.appendChild(overlay);
+
+    let startX = 0,
+      startY = 0,
+      dragging = false;
+    const dpr = window.devicePixelRatio || 1;
+
+    overlay.addEventListener("mousedown", (e) => {
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      box.style.display = "block";
+      box.style.left = `${startX}px`;
+      box.style.top = `${startY}px`;
+      box.style.width = "0px";
+      box.style.height = "0px";
+    });
+    overlay.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      const x = Math.min(startX, e.clientX);
+      const y = Math.min(startY, e.clientY);
+      const w = Math.abs(e.clientX - startX);
+      const h = Math.abs(e.clientY - startY);
+      box.style.left = `${x}px`;
+      box.style.top = `${y}px`;
+      box.style.width = `${w}px`;
+      box.style.height = `${h}px`;
+    });
+    overlay.addEventListener("mouseup", (e) => {
+      if (!dragging) return;
+      dragging = false;
+      const x = Math.round(Math.min(startX, e.clientX) * dpr);
+      const y = Math.round(Math.min(startY, e.clientY) * dpr);
+      const w = Math.round(Math.abs(e.clientX - startX) * dpr);
+      const h = Math.round(Math.abs(e.clientY - startY) * dpr);
+      overlay.remove();
+      if (w > 8 && h > 8) {
+        setTimeout(() => {
+          post({ cmd: "page_region_selected", region: { x, y, width: w, height: h } });
+        }, 60);
+      }
+    });
+    window.addEventListener("keydown", function esc(e) {
+      if (e.key === "Escape") {
+        overlay.remove();
+        window.removeEventListener("keydown", esc);
+      }
+    });
+  };
+
+  // 8. Middle-Mouse-Button Link -> New Tab + Alt+Click -> Split Peek + Link Hover Status Pill
+  const findMiddleClickUrl = (target) => {
+    const link = target && target.closest ? target.closest("a[href]") : null;
+    if (!link) return null;
+    const rawHref = (link.getAttribute("href") || "").trim();
+    if (!rawHref || rawHref.startsWith("#") || rawHref.toLowerCase().startsWith("javascript:")) {
+      return null;
+    }
+    try {
+      const resolved = new URL(rawHref, location.href);
+      if (!["http:", "https:", "about:", "rustplorer:"].includes(resolved.protocol)) {
+        return null;
+      }
+      return resolved.href;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  window.addEventListener(
+    "mousedown",
+    (e) => {
+      if (e.button !== 1) return;
+      if (findMiddleClickUrl(e.target)) {
+        e.preventDefault();
+      }
+    },
+    true
+  );
+
+  window.addEventListener(
+    "auxclick",
+    (e) => {
+      if (e.button !== 1) return;
+      const resolved = findMiddleClickUrl(e.target);
+      if (resolved) {
+        e.preventDefault();
+        e.stopPropagation();
+        post({ cmd: "open_link_in_tab", url: resolved, active: !!e.shiftKey });
+      }
+    },
+    true
+  );
+
+  // Alt+LeftClick opens link instantly in Split View
+  window.addEventListener(
+    "click",
+    (e) => {
+      if (!e.altKey || e.button !== 0 || e.ctrlKey || e.metaKey) return;
+      const resolved = findMiddleClickUrl(e.target);
+      if (resolved) {
+        e.preventDefault();
+        e.stopPropagation();
+        post({ cmd: "open_link_in_split", url: resolved });
+      }
+    },
+    true
+  );
+
+  // Arc/Firefox-style bottom-left hover URL preview pill
+  let hoverPill = null;
+  let hoverTimer = null;
+  const ensureHoverPill = () => {
+    if (hoverPill || !document.body) return hoverPill;
+    hoverPill = document.createElement("div");
+    hoverPill.id = "rp-link-pill";
+    hoverPill.style.cssText =
+      "position:fixed;left:8px;bottom:8px;max-width:58vw;padding:3px 9px;border-radius:7px;" +
+      "background:rgba(20,19,27,0.92);color:#e6e6f0;border:1px solid rgba(255,255,255,0.12);" +
+      "font:11.5px/1.35 system-ui,-apple-system,sans-serif;white-space:nowrap;overflow:hidden;" +
+      "text-overflow:ellipsis;pointer-events:none;z-index:2147483646;opacity:0;transition:opacity 0.12s ease;" +
+      "box-shadow:0 4px 14px rgba(0,0,0,0.35);";
+    document.body.appendChild(hoverPill);
+    return hoverPill;
+  };
+  document.addEventListener(
+    "mouseover",
+    (e) => {
+      const link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+      if (!link) return;
+      const href = findMiddleClickUrl(link);
+      if (!href) return;
+      clearTimeout(hoverTimer);
+      const pill = ensureHoverPill();
+      if (pill) {
+        pill.textContent = href.replace(/^https?:\/\//, "");
+        pill.style.opacity = "1";
+      }
+    },
+    true
+  );
+  document.addEventListener(
+    "mouseout",
+    (e) => {
+      if (!hoverPill) return;
+      const link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+      if (link) {
+        hoverTimer = setTimeout(() => {
+          if (hoverPill) hoverPill.style.opacity = "0";
+        }, 60);
+      }
+    },
+    true
+  );
+
+  // 9. Forward Browser Keyboard Shortcuts (with repeat guard)
+  window.addEventListener("keydown", (e) => {
+    if (e.repeat) return;
+    const k = e.key;
+    const low = k.length === 1 ? k.toLowerCase() : k;
+    const isBrowserCombo =
+      k === "F12" ||
+      k === "F9" ||
+      ((e.ctrlKey || e.metaKey) &&
+        [
+          "t",
+          "w",
+          "n",
+          "l",
+          "r",
+          "f",
+          "d",
+          "h",
+          "j",
+          "k",
+          "o",
+          "p",
+          "a",
+          "b",
+          "c",
+          "s",
+          "e",
+          "i",
+          "m",
+          "g",
+          ",",
+          "+",
+          "=",
+          "-",
+          "0",
+          "Tab",
+        ].includes(low)) ||
+      (e.altKey && ["ArrowLeft", "ArrowRight", "Home", "r", "p", "n", "d"].includes(low.length === 1 ? low : k));
+
+    if (isBrowserCombo) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        ["a", "c", "v", "x", "z"].includes(low)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      post({
+        cmd: "page_shortcut",
+        ctrl: e.ctrlKey || e.metaKey,
+        shift: e.shiftKey,
+        alt: e.altKey,
+        key: k,
+      });
+    }
+  });
+
+  const initObservers = () => {
+    injectUserCss();
+    enforceMuteAll();
+    scheduleMeta();
+
+    if (document.head) {
+      const headObs = new MutationObserver(() => scheduleMeta());
+      headObs.observe(document.head, { childList: true });
+    }
+    if (isTabMuted && document.body) {
+      const mediaObs = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          for (const node of m.addedNodes) {
+            if (node.nodeType === 1) {
+              enforceMuteOnMedia(node);
+              node.querySelectorAll?.("audio, video").forEach(enforceMuteOnMedia);
+            }
+          }
+        }
+      });
+      mediaObs.observe(document.body, { childList: true, subtree: true });
+    }
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initObservers, { once: true });
+  } else {
+    initObservers();
+  }
+  window.addEventListener("load", () => {
+    enforceMuteAll();
+    scheduleMeta();
+  });
+})();

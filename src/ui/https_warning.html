@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>HTTPS-Only Mode Alert — Rustplorer</title>
+  <link rel="stylesheet" href="about_pages.css" />
+  <link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+  <div class="page-shell" style="max-width:640px;margin-top:60px;">
+    <div class="card" style="padding:28px;border-color:#f59e0b;">
+      <h1 style="margin-top:0;">🛡 Secure Site Not Available</h1>
+      <p>
+        <strong>HTTPS-Only Mode</strong> is enabled, and this request attempted an unencrypted HTTP connection:
+      </p>
+      <p id="target-url" class="muted" style="word-break:break-all;font-family:monospace;"></p>
+      <p class="muted">
+        Attackers on the network might be able to see or modify information sent over HTTP.
+      </p>
+      <div class="actions-row" style="margin-top:20px;">
+        <button id="btn-back" class="btn primary">Go Back (Recommended)</button>
+        <button id="btn-try-https" class="btn">Try HTTPS Upgrade</button>
+        <button id="btn-continue" class="btn danger">Continue to HTTP Site</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    const params = new URLSearchParams(location.search);
+    const targetUrl = params.get("url") || "";
+    const host = params.get("host") || "";
+    document.getElementById("target-url").textContent = targetUrl;
+
+    document.getElementById("btn-back").addEventListener("click", () => send({ cmd: "go_back" }));
+    document.getElementById("btn-try-https").addEventListener("click", () => {
+      if (targetUrl.startsWith("http://")) {
+        send({ cmd: "navigate", url: "https://" + targetUrl.slice(7) });
+      }
+    });
+    document.getElementById("btn-continue").addEventListener("click", () => {
+      send({ cmd: "allow_https_fallback", host, url: targetUrl });
+    });
+  </script>
+</body>
+</html>

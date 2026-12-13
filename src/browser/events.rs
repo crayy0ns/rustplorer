@@ -1,0 +1,72 @@
+use crate::core::tabs::TabId;
+use crate::ipc::HostEvent;
+use std::path::PathBuf;
+use tao::window::WindowId;
+use wry::PageLoadEvent;
+
+/// Application-wide events dispatched via `tao::event_loop::EventLoopProxy`.
+pub enum AppEvent {
+    ChromeIpc {
+        window_id: WindowId,
+        raw: String,
+    },
+    ContentIpc {
+        window_id: WindowId,
+        tab_id: TabId,
+        origin_url: String,
+        raw: String,
+    },
+    TitleChanged {
+        window_id: WindowId,
+        tab_id: TabId,
+        title: String,
+    },
+    PageLoad {
+        window_id: WindowId,
+        tab_id: TabId,
+        event: PageLoadEvent,
+        url: String,
+    },
+    NewWindowReq {
+        window_id: WindowId,
+        url: String,
+    },
+    DownloadStarted {
+        window_id: WindowId,
+        url: String,
+        path: PathBuf,
+    },
+    DownloadCompleted {
+        window_id: WindowId,
+        url: String,
+        path: Option<PathBuf>,
+        succeeded: bool,
+    },
+    PushHostEvent {
+        window_id: WindowId,
+        tab_id: Option<TabId>,
+        event: HostEvent,
+    },
+    DownloadsUpdated,
+    HibernationTick,
+    HttpsBlocked {
+        window_id: WindowId,
+        tab_id: TabId,
+        target_url: String,
+        host: String,
+    },
+    AdBlocked {
+        window_id: WindowId,
+        tab_id: TabId,
+    },
+    ApplyTabZoom {
+        window_id: WindowId,
+        tab_id: TabId,
+        zoom_level: f64,
+        force_dark: bool,
+    },
+    MemoryStatsUpdated {
+        total_mb: usize,
+        process_count: usize,
+    },
+}

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Reader Mode — Rustplorer</title>
+  <link rel="stylesheet" href="about_pages.css" />
+  <style>
+    body.reader-light { background: #ffffff; color: #1f2328; }
+    body.reader-sepia { background: #f4ecd8; color: #3b2f1e; }
+    body.reader-dark { background: #1c1b22; color: #e8e6e3; }
+
+    .reader-toolbar {
+      position: sticky;
+      top: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 10px 16px;
+      background: rgba(128, 128, 128, 0.12);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+      flex-wrap: wrap;
+    }
+    .reader-article {
+      margin: 36px auto 80px;
+      padding: 0 24px;
+      line-height: 1.75;
+    }
+    .reader-article h1 { line-height: 1.25; margin-bottom: 8px; }
+    .reader-meta { opacity: 0.7; font-size: 0.9em; margin-bottom: 28px; }
+    .reader-content img { max-width: 100%; height: auto; border-radius: 8px; }
+    .reader-content a { color: #ff7139; }
+  </style>
+</head>
+<body class="reader-sepia">
+  <div class="reader-toolbar">
+    <select id="r-font" class="input">
+      <option value="Georgia, serif">Serif (Georgia)</option>
+      <option value="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">Sans-Serif</option>
+      <option value="'JetBrains Mono', Consolas, monospace">Monospace</option>
+    </select>
+    <button id="btn-font-dec" class="btn sm">A-</button>
+    <span id="r-size-label">18px</span>
+    <button id="btn-font-inc" class="btn sm">A+</button>
+    <select id="r-width" class="input">
+      <option value="580">Narrow</option>
+      <option value="680">Medium</option>
+      <option value="840">Wide</option>
+    </select>
+    <button class="btn sm" data-theme="light">Light</button>
+    <button class="btn sm" data-theme="sepia">Sepia</button>
+    <button class="btn sm" data-theme="dark">Dark</button>
+    <button id="btn-exit-reader" class="btn sm primary">Exit Reader Mode</button>
+  </div>
+
+  <article id="article-wrap" class="reader-article" style="max-width:680px;font-size:18px;">
+    <h1 id="art-title">Loading article…</h1>
+    <div id="art-meta" class="reader-meta"></div>
+    <div id="art-body" class="reader-content"></div>
+  </article>
+
+  <script>
+    const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    const $ = (id) => document.getElementById(id);
+    let prefs = { font_family: "Georgia, serif", font_size: 18, line_width: 680, theme: "sepia" };
+
+    function applyPrefs(p) {
+      prefs = p;
+      document.body.className = `reader-${p.theme || "sepia"}`;
+      const wrap = $("article-wrap");
+      wrap.style.fontFamily = p.font_family;
+      wrap.style.fontSize = `${p.font_size}px`;
+      wrap.style.maxWidth = `${p.line_width}px`;
+      $("r-font").value = p.font_family;
+      $("r-size-label").textContent = `${p.font_size}px`;
+      $("r-width").value = String(p.line_width);
+    }
+
+    function savePrefs(patch) {
+      send({ cmd: "update_reader_prefs", ...patch });
+    }
+
+    $("r-font").addEventListener("change", (e) => savePrefs({ font_family: e.target.value }));
+    $("r-width").addEventListener("change", (e) => savePrefs({ line_width: parseInt(e.target.value, 10) }));
+    $("btn-font-dec").addEventListener("click", () => savePrefs({ font_size: Math.max(12, prefs.font_size - 2) }));
+    $("btn-font-inc").addEventListener("click", () => savePrefs({ font_size: Math.min(32, prefs.font_size + 2) }));
+    document.querySelectorAll("[data-theme]").forEach((b) => {
+      b.addEventListener("click", () => savePrefs({ theme: b.dataset.theme }));
+    });
+    $("btn-exit-reader").addEventListener("click", () => send({ cmd: "toggle_reader_mode" }));
+
+    window.__rpReceive = (msg) => {
+      if (msg.event === "reader_data") {
+        if (msg.prefs) applyPrefs(msg.prefs);
+        if (msg.article) {
+          $("art-title").textContent = msg.article.title || "Untitled Article";
+          $("art-meta").textContent = [msg.article.site_name, msg.article.byline].filter(Boolean).join(" · ");
+          $("art-body").innerHTML = msg.article.content_html || "<p>No readable content found.</p>";
+        } else {
+          $("art-title").textContent = "Reader Mode";
+          $("art-body").innerHTML = "<p>Open any article and press Ctrl+Alt+R to view it here.</p>";
+        }
+      }
+    };
+    send({ cmd: "get_reader_article" });
+  </script>
+</body>
+</html>

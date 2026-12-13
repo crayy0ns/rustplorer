@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Downloads — Rustplorer</title>
+  <link rel="stylesheet" href="about_pages.css" />
+  <link rel="stylesheet" href="theme.css" />
+  <style>
+    .progress-track { width: 100%; height: 6px; background: var(--bg-input); border-radius: 999px; margin-top: 6px; overflow: hidden; }
+    .progress-fill { height: 100%; background: var(--rp-accent); transition: width 0.15s ease; }
+    .status-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--bg-hover); text-transform: capitalize; }
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    <div class="page-header">
+      <h1>⬇ Downloads</h1>
+      <button id="btn-clear-dl" class="btn">Clear Download History</button>
+    </div>
+    <div id="dl-list" class="card"></div>
+  </div>
+
+  <script>
+    const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    const $ = (id) => document.getElementById(id);
+
+    function fmtBytes(b) {
+      if (!b || b <= 0) return "0 B";
+      const units = ["B", "KB", "MB", "GB"];
+      const i = Math.min(units.length - 1, Math.floor(Math.log(b) / Math.log(1024)));
+      return `${(b / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+    }
+
+    $("btn-clear-dl").addEventListener("click", () => {
+      send({ cmd: "clear_browsing_data", range: "all_time", history: false, cookies: false, cache: false, downloads: true });
+      setTimeout(() => send({ cmd: "list_downloads" }), 120);
+    });
+
+    function render(items) {
+      const root = $("dl-list");
+      root.innerHTML = "";
+      if (!items || items.length === 0) {
+        root.innerHTML = `<div class="muted">No downloads yet.</div>`;
+        return;
+      }
+
+      items.forEach((d) => {
+        const pct = d.total_bytes > 0 ? Math.min(100, Math.round((d.received_bytes / d.total_bytes) * 100)) : (d.status === "completed" ? 100 : 0);
+        const row = document.createElement("div");
+        row.className = "list-row";
+        row.innerHTML = `
+          <div class="list-main">
+            <div class="list-title"></div>
+            <div class="list-sub"></div>
+            ${d.status === "in_progress" ? `<div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>` : ""}
+          </div>
+          <div class="actions-row">
+            <span class="status-pill">${d.status.replace("_", " ")}</span>
+            ${d.status === "in_progress" ? `<button class="btn sm btn-cancel">Cancel</button>` : ""}
+            ${d.status === "completed" ? `<button class="btn sm btn-open">Open File</button><button class="btn sm btn-folder">Show in Folder</button>` : ""}
+            ${d.status === "failed" || d.status === "cancelled" ? `<button class="btn sm primary btn-retry">Retry</button>` : ""}
+            <button class="btn sm btn-del">✕</button>
+          </div>
+        `;
+        row.querySelector(".list-title").textContent = d.filename;
+        row.querySelector(".list-sub").textContent = `${fmtBytes(d.received_bytes)}${d.total_bytes > 0 ? " / " + fmtBytes(d.total_bytes) : ""} · ${d.url}`;
+
+        row.querySelector(".btn-cancel")?.addEventListener("click", () => send({ cmd: "cancel_download", id: d.id }));
+        row.querySelector(".btn-open")?.addEventListener("click", () => send({ cmd: "open_download_file", path: d.path }));
+        row.querySelector(".btn-folder")?.addEventListener("click", () => send({ cmd: "show_download_in_folder", path: d.path }));
+        row.querySelector(".btn-retry")?.addEventListener("click", () => send({ cmd: "retry_download", id: d.id }));
+        row.querySelector(".btn-del")?.addEventListener("click", () => send({ cmd: "delete_download", id: d.id }));
+        root.appendChild(row);
+      });
+    }
+
+    window.__rpReceive = (msg) => {
+      if (msg.event === "downloads_data") render(msg.downloads);
+    };
+    send({ cmd: "list_downloads" });
+  </script>
+</body>
+</html>

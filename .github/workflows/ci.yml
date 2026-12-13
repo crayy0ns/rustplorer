@@ -1,0 +1,99 @@
+name: Rustplorer CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-build:
+    name: Test & Build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux GTK / WebKitGTK dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev libxdo-dev libxcb-shape0-dev libxcb-xfixes0-dev
+
+      - name: Verify zero unwrap()/expect() in src/
+        shell: bash
+        run: |
+          if grep -rnE '\.unwrap\(|\.expect\(' src/; then
+            echo "ERROR: Found unwrap() or expect() in runtime src/"
+            exit 1
+          fi
+
+      - name: Run integration & unit tests (release)
+        run: cargo test --release --test core_tests
+
+      - name: Build release binary
+        run: cargo build --release
+
+  release-windows:
+    name: Package Windows Release (.exe)
+    needs: test-and-build
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package Rustplorer-Windows-x64.zip
+        shell: pwsh
+        run: |
+          $stage = "release-stage/Rustplorer-Windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/rustplorer.exe" "$stage/Rustplorer.exe" -Force
+          $wv2 = Get-ChildItem "target/release/build" -Filter "WebView2Loader.dll" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\x64\\" } |
+            Select-Object -First 1 -ExpandProperty FullName
+          if ($wv2) {
+            Copy-Item $wv2 "$stage/WebView2Loader.dll" -Force
+          }
+          Compress-Archive -Path "$stage/*" -DestinationPath "Rustplorer-Windows-x64.zip" -Force
+
+      - name: Upload Windows Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rustplorer-Windows-x64
+          path: Rustplorer-Windows-x64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Rustplorer-Windows-x64.zip
+          generate_release_notes: true

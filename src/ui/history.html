@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>History — Rustplorer</title>
+  <link rel="stylesheet" href="about_pages.css" />
+  <link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <div class="page-header">
+      <h1>🕒 Browsing History</h1>
+      <div class="actions-row">
+        <input id="search" class="input" type="text" placeholder="Search history..." style="width:260px" />
+        <button id="btn-clear-all" class="btn danger">Clear All History</button>
+      </div>
+    </div>
+    <div id="history-root"></div>
+  </div>
+
+  <script>
+    const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    const $ = (id) => document.getElementById(id);
+
+    $("search").addEventListener("input", (e) => {
+      send({ cmd: "list_history", query: e.target.value, limit: 500 });
+    });
+    $("btn-clear-all").addEventListener("click", () => {
+      send({ cmd: "clear_browsing_data", range: "all_time", history: true, cookies: false, cache: false, downloads: false });
+      setTimeout(() => send({ cmd: "list_history", query: null, limit: 500 }), 120);
+    });
+
+    function render(entries) {
+      const root = $("history-root");
+      root.innerHTML = "";
+      if (!entries || entries.length === 0) {
+        root.innerHTML = `<div class="card muted">No browsing history found.</div>`;
+        return;
+      }
+
+      const byDay = new Map();
+      entries.forEach((e) => {
+        if (!byDay.has(e.date_group)) byDay.set(e.date_group, []);
+        byDay.get(e.date_group).push(e);
+      });
+
+      for (const [day, items] of byDay.entries()) {
+        const card = document.createElement("div");
+        card.className = "card";
+        const hdr = document.createElement("div");
+        hdr.className = "page-header";
+        hdr.style.marginBottom = "10px";
+        hdr.innerHTML = `<strong>${day}</strong><button class="btn sm danger">Delete Day</button>`;
+        hdr.querySelector("button").addEventListener("click", () => {
+          send({ cmd: "delete_history_day", day });
+        });
+        card.appendChild(hdr);
+
+        items.forEach((item) => {
+          let host = "";
+          try { host = new URL(item.url).hostname; } catch (_) {}
+          const row = document.createElement("div");
+          row.className = "list-row";
+          row.innerHTML = `
+            <div class="list-main">
+              <div class="list-title"><a class="link" href="#"></a></div>
+              <div class="list-sub"></div>
+            </div>
+            <div class="actions-row">
+              <button class="btn sm btn-del-domain" title="Forget this domain">Forget Site</button>
+              <button class="btn sm btn-del">✕</button>
+            </div>
+          `;
+          const a = row.querySelector("a");
+          a.textContent = item.title || item.url;
+          a.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            send({ cmd: "navigate", url: item.url });
+          });
+          const dt = new Date(item.last_visited * 1000).toLocaleTimeString();
+          row.querySelector(".list-sub").textContent = `${dt} · ${item.url} (${item.visit_count} visits)`;
+          row.querySelector(".btn-del").addEventListener("click", () => {
+            send({ cmd: "delete_history_entry", id: item.id });
+          });
+          row.querySelector(".btn-del-domain").addEventListener("click", () => {
+            if (host) send({ cmd: "delete_history_domain", domain: host });
+          });
+          card.appendChild(row);
+        });
+        root.appendChild(card);
+      }
+    }
+
+    window.__rpReceive = (msg) => {
+      if (msg.event === "history_data") render(msg.entries);
+    };
+    send({ cmd: "list_history", query: null, limit: 500 });
+  </script>
+</body>
+</html>

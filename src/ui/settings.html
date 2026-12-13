@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Settings — Rustplorer</title>
+  <link rel="stylesheet" href="about_pages.css" />
+  <link rel="stylesheet" href="theme.css" />
+  <style>
+    .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
+    .setting-row:last-child { border-bottom: none; }
+    .setting-label strong { display: block; }
+    .setting-label span { font-size: 12px; color: var(--text-muted); }
+    .shortcut-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
+    .shortcut-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--bg-input); padding: 8px 10px; border-radius: 8px; }
+    .shortcut-item input { width: 130px; }
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    <div class="page-header">
+      <h1>⚙ Settings <span class="muted" style="font-size:14px;">(Synced with config.toml)</span></h1>
+      <button id="btn-save" class="btn primary">Save Settings</button>
+    </div>
+
+    <div class="card">
+      <h3>General &amp; Startup</h3>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Home Page</strong><span>Page opened on Home and New Tabs</span></div>
+        <input id="home-page" class="input" style="width:260px" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Restore Previous Session</strong><span>Reopen tabs and pinned tabs on startup</span></div>
+        <input id="restore-session" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>New Tab Wallpaper URL</strong><span>Optional background image URL for about:newtab</span></div>
+        <input id="newtab-wallpaper" class="input" style="width:260px" placeholder="https://..." />
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Appearance &amp; Tabs</h3>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Theme</strong><span>Dark, Light, or System preference</span></div>
+        <select id="theme" class="input">
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+          <option value="system">System</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Accent Color</strong><span>Primary highlight color for Proton UI</span></div>
+        <input id="accent-color" type="color" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Tab Layout</strong><span>Top Horizontal Proton strip or Vertical Sidebar</span></div>
+        <select id="tab-layout" class="input">
+          <option value="horizontal">Horizontal (Top)</option>
+          <option value="vertical">Vertical (Sidebar)</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Show Bookmarks Toolbar</strong><span>Toggle with Ctrl+Shift+B</span></div>
+        <input id="show-bm-bar" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Enable Tab Sleeping</strong><span>Hibernate inactive background tabs to save RAM</span></div>
+        <input id="sleep-enabled" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Sleep Timeout (minutes)</strong><span>Minutes before inactive tabs unload</span></div>
+        <input id="sleep-minutes" class="input" type="number" min="1" max="1440" style="width:90px" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Max Loaded Tabs in RAM</strong><span>LRU auto-sleep cap (0 = unlimited)</span></div>
+        <input id="max-loaded-tabs" class="input" type="number" min="0" max="64" style="width:90px" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Lazy Restore Pinned Tabs</strong><span>Wake pinned tabs on click at startup to save RAM</span></div>
+        <input id="lazy-restore-pinned" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Block Background Autoplay</strong><span>Require user click before media autoplays</span></div>
+        <input id="block-autoplay" type="checkbox" />
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Goon Corner &amp; Boss-Key Panic</h3>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Enable Goon Corner</strong><span>Show pinned isolated Goon Corner hub in tab bar</span></div>
+        <input id="gc-enabled" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Vault PIN Lock</strong><span>Optional PIN required to open about:goon (blank = unlocked)</span></div>
+        <input id="gc-pin" class="input" type="password" style="width:160px" placeholder="Optional PIN" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Panic Boss-Key Decoy (F9)</strong><span>Fake screen shown when pressing F9</span></div>
+        <select id="gc-decoy-mode" class="input">
+          <option value="terminal">Cargo Terminal</option>
+          <option value="docs">Rust Stdlib Docs</option>
+          <option value="spreadsheet">Cloud Cost Sheet</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Panic Decoy Header Title</strong><span>Window/bar title shown during panic mode</span></div>
+        <input id="gc-decoy-title" class="input" style="width:260px" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Touch Grass Reminder (minutes)</strong><span>Session timer alert threshold inside about:goon</span></div>
+        <input id="gc-grass-mins" class="input" type="number" min="5" max="360" style="width:90px" />
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Search &amp; Privacy</h3>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Default Search Engine</strong><span>Used for plain queries in Omnibox</span></div>
+        <select id="default-engine" class="input"></select>
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Built-in Ad &amp; Tracker Blocker</strong><span>EasyList-style filtering + Privacy Shield</span></div>
+        <input id="adblock-enabled" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>HTTPS-Only Mode</strong><span>Automatically upgrade HTTP and warn before fallback</span></div>
+        <input id="https-only" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Clear History on Exit</strong><span>Automatically sanitize browsing history when closing</span></div>
+        <input id="clear-on-exit" type="checkbox" />
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Downloads</h3>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Downloads Folder</strong><span id="dl-dir-label"></span></div>
+        <button id="btn-pick-dl" class="btn">Choose Folder…</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Keyboard Shortcuts <span class="muted" style="font-size:12px;">(Stored in config.toml)</span></h3>
+      <div id="shortcuts-grid" class="shortcut-grid"></div>
+    </div>
+  </div>
+
+  <script>
+    const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    const $ = (id) => document.getElementById(id);
+    let cfg = null;
+
+    function populate(c) {
+      cfg = c;
+      document.body.classList.toggle("theme-light", c.appearance.theme === "light");
+      $("home-page").value = c.general.home_page;
+      $("restore-session").checked = c.general.restore_session;
+      $("newtab-wallpaper").value = c.general.newtab_wallpaper || "";
+      $("theme").value = c.appearance.theme;
+      $("accent-color").value = c.appearance.accent_color || "#ff7139";
+      $("tab-layout").value = c.appearance.tab_layout;
+      $("show-bm-bar").checked = c.appearance.show_bookmarks_bar;
+      $("sleep-enabled").checked = c.tabs.sleep_enabled;
+      $("sleep-minutes").value = c.tabs.sleep_timeout_minutes;
+      $("max-loaded-tabs").value = c.tabs.max_loaded_tabs ?? 6;
+      $("lazy-restore-pinned").checked = c.tabs.lazy_restore_pinned !== false;
+      $("block-autoplay").checked = c.tabs.block_background_autoplay !== false;
+      if (c.goon_corner) {
+        $("gc-enabled").checked = c.goon_corner.enabled !== false;
+        $("gc-pin").value = c.goon_corner.pin_code || "";
+        $("gc-decoy-mode").value = c.goon_corner.panic_decoy_mode || "terminal";
+        $("gc-decoy-title").value = c.goon_corner.panic_decoy_title || "rust-analyzer — cargo check --workspace";
+        $("gc-grass-mins").value = c.goon_corner.touch_grass_minutes || 45;
+      }
+      $("adblock-enabled").checked = c.privacy.adblock_enabled;
+      $("https-only").checked = c.privacy.https_only;
+      $("clear-on-exit").checked = c.privacy.clear_on_exit;
+      $("dl-dir-label").textContent = c.downloads.directory;
+
+      const sel = $("default-engine");
+      sel.innerHTML = "";
+      (c.search.engines || []).forEach((e) => {
+        const opt = document.createElement("option");
+        opt.value = e.id;
+        opt.textContent = `${e.name} (${e.keyword})`;
+        if (e.id === c.search.default_engine) opt.selected = true;
+        sel.appendChild(opt);
+      });
+
+      const grid = $("shortcuts-grid");
+      grid.innerHTML = "";
+      Object.entries(c.shortcuts || {}).sort().forEach(([k, v]) => {
+        const row = document.createElement("div");
+        row.className = "shortcut-item";
+        row.innerHTML = `<span>${k}</span><input class="input" data-sc="${k}" />`;
+        row.querySelector("input").value = v;
+        grid.appendChild(row);
+      });
+    }
+
+    $("btn-pick-dl").addEventListener("click", () => send({ cmd: "pick_downloads_folder" }));
+
+    $("btn-save").addEventListener("click", () => {
+      if (!cfg) return;
+      cfg.general.home_page = $("home-page").value.trim() || "about:newtab";
+      cfg.general.restore_session = $("restore-session").checked;
+      cfg.general.newtab_wallpaper = $("newtab-wallpaper").value.trim();
+      cfg.appearance.theme = $("theme").value;
+      cfg.appearance.accent_color = $("accent-color").value;
+      cfg.appearance.tab_layout = $("tab-layout").value;
+      cfg.appearance.show_bookmarks_bar = $("show-bm-bar").checked;
+      cfg.tabs.sleep_enabled = $("sleep-enabled").checked;
+      cfg.tabs.sleep_timeout_minutes = Math.max(1, parseInt($("sleep-minutes").value || "10", 10));
+      cfg.tabs.max_loaded_tabs = Math.max(0, parseInt($("max-loaded-tabs").value || "6", 10));
+      cfg.tabs.lazy_restore_pinned = $("lazy-restore-pinned").checked;
+      cfg.tabs.block_background_autoplay = $("block-autoplay").checked;
+      cfg.goon_corner = cfg.goon_corner || {};
+      cfg.goon_corner.enabled = $("gc-enabled").checked;
+      cfg.goon_corner.pin_code = $("gc-pin").value;
+      cfg.goon_corner.panic_decoy_mode = $("gc-decoy-mode").value;
+      cfg.goon_corner.panic_decoy_title = $("gc-decoy-title").value.trim() || "rust-analyzer — cargo check --workspace";
+      cfg.goon_corner.touch_grass_minutes = Math.max(5, parseInt($("gc-grass-mins").value || "45", 10));
+      cfg.search.default_engine = $("default-engine").value;
+      cfg.privacy.adblock_enabled = $("adblock-enabled").checked;
+      cfg.privacy.https_only = $("https-only").checked;
+      cfg.privacy.clear_on_exit = $("clear-on-exit").checked;
+
+      document.querySelectorAll("[data-sc]").forEach((inp) => {
+        cfg.shortcuts[inp.dataset.sc] = inp.value.trim();
+      });
+
+      send({ cmd: "save_config", config: cfg });
+    });
+
+    window.__rpReceive = (msg) => {
+      if (msg.event === "config_data" && msg.config) populate(msg.config);
+    };
+    send({ cmd: "get_config" });
+  </script>
+</body>
+</html>

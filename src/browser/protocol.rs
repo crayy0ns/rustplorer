@@ -1,0 +1,187 @@
+use crate::config::{AppConfig, ThemeMode};
+use std::borrow::Cow;
+use wry::http::{header, Request, Response, StatusCode};
+
+pub const CHROME_HTML: &str = include_str!("../ui/chrome.html");
+pub const CHROME_CSS: &str = include_str!("../ui/chrome.css");
+pub const CHROME_JS: &str = include_str!("../ui/chrome.js");
+pub const INJECT_PAGE_JS: &str = include_str!("../ui/inject_page.js");
+pub const ABOUT_PAGES_CSS: &str = include_str!("../ui/about_pages.css");
+pub const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
+pub const SETTINGS_HTML: &str = include_str!("../ui/settings.html");
+pub const HISTORY_HTML: &str = include_str!("../ui/history.html");
+pub const BOOKMARKS_HTML: &str = include_str!("../ui/bookmarks.html");
+pub const DOWNLOADS_HTML: &str = include_str!("../ui/downloads.html");
+pub const READER_HTML: &str = include_str!("../ui/reader.html");
+pub const HTTPS_WARNING_HTML: &str = include_str!("../ui/https_warning.html");
+pub const GOON_HTML: &str = include_str!("../ui/goon.html");
+
+/// Maps `about:*` URLs to internal `rustplorer://about/*` URLs.
+pub fn resolve_about_to_protocol(url: &str) -> String {
+    let lower = url.trim().to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("about:") {
+        let (page, query) = match rest.split_once('?') {
+            Some((p, q)) => (p.trim(), Some(q)),
+            None => (rest.trim(), None),
+        };
+        let target = match page {
+            "" | "newtab" | "home" | "blank" => "rustplorer://about/newtab",
+            "settings" | "preferences" | "config" => "rustplorer://about/settings",
+            "history" => "rustplorer://about/history",
+            "bookmarks" => "rustplorer://about/bookmarks",
+            "downloads" => "rustplorer://about/downloads",
+            "reader" => "rustplorer://about/reader",
+            "https-warning" => "rustplorer://about/https-warning",
+            "goon" => "rustplorer://about/goon",
+            _ => "rustplorer://about/newtab",
+        };
+        if let Some(q) = query {
+            return format!("{target}?{q}");
+        }
+        return target.to_string();
+    }
+    url.to_string()
+}
+
+/// Maps `rustplorer://about/*` (or Windows `http://rustplorer.about/*`) back to clean `about:*` display strings.
+pub fn protocol_to_display_about(url: &str) -> String {
+    let lower = url.to_ascii_lowercase();
+    let stripped = lower
+        .strip_prefix("rustplorer://about/")
+        .or_else(|| lower.strip_prefix("http://rustplorer.about/"))
+        .or_else(|| lower.strip_prefix("https://rustplorer.about/"));
+    if let Some(rest) = stripped {
+        let page = rest.split('?').next().unwrap_or("newtab").trim_end_matches('/');
+        return format!("about:{page}");
+    }
+    url.to_string()
+}
+
+/// Generates dynamic CSS variables for theme and accent color.
+pub fn build_theme_override_css(config: &AppConfig) -> String {
+    let theme_attr = match config.appearance.theme {
+        ThemeMode::Dark => "dark",
+        ThemeMode::Light => "light",
+        ThemeMode::System => "system",
+    };
+    let accent = sanitize_css_color(&config.appearance.accent_color);
+    format!(
+        ":root {{ --rp-accent: {accent}; --rp-theme-mode: {theme_attr}; }}\n"
+    )
+}
+
+fn sanitize_css_color(color: &str) -> String {
+    let trimmed = color.trim();
+    if trimmed.starts_with('#')
+        && (trimmed.len() == 4 || trimmed.len() == 7 || trimmed.len() == 9)
+        && trimmed[1..].chars().all(|c| c.is_ascii_hexdigit())
+    {
+        trimmed.to_string()
+    } else {
+        "#ff7139".to_string()
+    }
+}
+
+/// Serves `rustplorer://` custom protocol requests for Chrome UI and `about:` internal pages.
+pub fn handle_rustplorer_protocol(
+    request: Request<Vec<u8>>,
+    config: &AppConfig,
+    user_chrome_css: &str,
+) -> Response<Cow<'static, [u8]>> {
+    let uri = request.uri().to_string();
+    let host = request.uri().host().unwrap_or("");
+    let path = request.uri().path().trim_matches('/');
+
+    let (status, mime, body): (StatusCode, &str, Cow<'static, [u8]>) = match (host, path) {
+        ("chrome", "" | "index.html") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(CHROME_HTML.as_bytes()),
+        ),
+        ("chrome", "chrome.css") => (
+            StatusCode::OK,
+            "text/css; charset=utf-8",
+            Cow::Borrowed(CHROME_CSS.as_bytes()),
+        ),
+        ("chrome", "chrome.js") => (
+            StatusCode::OK,
+            "application/javascript; charset=utf-8",
+            Cow::Borrowed(CHROME_JS.as_bytes()),
+        ),
+        ("chrome", "theme.css") => {
+            let mut css = build_theme_override_css(config);
+            if !user_chrome_css.is_empty() {
+                css.push('\n');
+                css.push_str(user_chrome_css);
+            }
+            (
+                StatusCode::OK,
+                "text/css; charset=utf-8",
+                Cow::Owned(css.into_bytes()),
+            )
+        }
+        ("about", "about_pages.css") => (
+            StatusCode::OK,
+            "text/css; charset=utf-8",
+            Cow::Borrowed(ABOUT_PAGES_CSS.as_bytes()),
+        ),
+        ("about", "theme.css") => (
+            StatusCode::OK,
+            "text/css; charset=utf-8",
+            Cow::Owned(build_theme_override_css(config).into_bytes()),
+        ),
+        ("about", "" | "newtab") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(NEWTAB_HTML.as_bytes()),
+        ),
+        ("about", "settings") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(SETTINGS_HTML.as_bytes()),
+        ),
+        ("about", "history") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(HISTORY_HTML.as_bytes()),
+        ),
+        ("about", "bookmarks") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(BOOKMARKS_HTML.as_bytes()),
+        ),
+        ("about", "downloads") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(DOWNLOADS_HTML.as_bytes()),
+        ),
+        ("about", "reader") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(READER_HTML.as_bytes()),
+        ),
+        ("about", "https-warning") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(HTTPS_WARNING_HTML.as_bytes()),
+        ),
+        ("about", "goon") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(GOON_HTML.as_bytes()),
+        ),
+        _ => (
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            Cow::Owned(format!("Unknown rustplorer resource: {uri}").into_bytes()),
+        ),
+    };
+
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Cow::Borrowed(&[])))
+}
