@@ -496,9 +496,28 @@ fn attach_native_accelerator_handler(
     dismiss_overlay: Option<Arc<AtomicBool>>,
     proxy: EventLoopProxy<AppEvent>,
 ) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct WinMsg {
+        hwnd: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        pt_x: i32,
+        pt_y: i32,
+    }
+
     #[link(name = "user32")]
     extern "system" {
         fn GetKeyState(n_virt_key: i32) -> i16;
+        fn PeekMessageW(
+            lp_msg: *mut WinMsg,
+            hwnd: isize,
+            msg_filter_min: u32,
+            msg_filter_max: u32,
+            remove_msg: u32,
+        ) -> i32;
     }
     const VK_SHIFT: i32 = 0x10;
     const VK_CONTROL: i32 = 0x11;
@@ -506,6 +525,11 @@ fn attach_native_accelerator_handler(
     const VK_RCONTROL: i32 = 0xA3;
     const VK_RMENU: i32 = 0xA5;
     const VK_ESCAPE: u32 = 0x1B;
+    const WM_CHAR: u32 = 0x0102;
+    const WM_DEADCHAR: u32 = 0x0103;
+    const WM_SYSCHAR: u32 = 0x0106;
+    const WM_SYSDEADCHAR: u32 = 0x0107;
+    const PM_REMOVE: u32 = 0x0001;
 
     let controller = wv.controller();
     let mut token = Default::default();
@@ -558,6 +582,15 @@ fn attach_native_accelerator_handler(
                     .match_vk(ctrl, shift, alt, vk);
                 if let Some(action) = matched {
                     let _ = args.SetHandled(true);
+                    if ctrl || alt {
+                        // Purge WM_CHAR/WM_SYSCHAR queued by TranslateMessage for this shortcut
+                        // (e.g. Ctrl+Alt+S -> 'ß' on Turkish-Q / international layouts).
+                        let mut msg = WinMsg::default();
+                        while PeekMessageW(&mut msg, 0, WM_CHAR, WM_DEADCHAR, PM_REMOVE) != 0 {}
+                        while PeekMessageW(&mut msg, 0, WM_SYSCHAR, WM_SYSDEADCHAR, PM_REMOVE) != 0
+                        {
+                        }
+                    }
                     let _ = proxy.send_event(AppEvent::ShortcutTriggered { window_id, action });
                 }
                 Ok(())
