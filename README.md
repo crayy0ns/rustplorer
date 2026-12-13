@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/rustplorer.png" width="96" alt="Rustplorer Logo" />
+</p>
+
 # Rustplorer
 
 A fast, privacy-focused, Firefox-inspired desktop web browser built in Rust using **`tao`** + **`wry`** (multi-webview architecture: WebView2 on Windows, WebKitGTK on Linux), **`rusqlite`** (bundled SQLite), and **`tokio`**.
@@ -141,6 +145,9 @@ Files:
 | `Ctrl+W` | Close Tab |
 | `Ctrl+Shift+T` | Reopen Closed Tab (multi-level undo) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / Previous Tab |
+| `Ctrl+1`..`Ctrl+8` / `Ctrl+9` | Switch to Tab 1–8 / Last Tab |
+| `Ctrl+M` | Mute / Unmute Active Tab |
+| `Ctrl+Shift+U` | Copy Clean URL (Strips Tracking Params) |
 | `Ctrl+Shift+A` | Quick Tab Search |
 | `Ctrl+Shift+E` | Toggle Horizontal / Vertical Tab Sidebar |
 | `Ctrl+N` / `Ctrl+Shift+P` | New Window / New Private Browsing Window |

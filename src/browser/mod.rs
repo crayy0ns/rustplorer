@@ -1983,6 +1983,24 @@ impl BrowserApp {
                     },
                 );
             }
+            ChromeCommand::CopyCleanUrl => {
+                if let Some(win) = self.windows.get(&window_id) {
+                    if let Some(tab) = win.tabs.active_tab() {
+                        let clean = strip_tracking_params(&tab.url);
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            if cb.set_text(clean).is_ok() {
+                                win.push_host_event(
+                                    None,
+                                    &HostEvent::Toast {
+                                        message: "Clean URL copied to clipboard".into(),
+                                        kind: "success".into(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -2208,6 +2226,44 @@ impl BrowserApp {
             }
             ShortcutAction::ToggleNotesPanel => {
                 self.handle_chrome_command(window_id, None, ChromeCommand::ToggleNotesPanel, target);
+            }
+            ShortcutAction::CopyCleanUrl => {
+                self.handle_chrome_command(window_id, None, ChromeCommand::CopyCleanUrl, target);
+            }
+            ShortcutAction::ToggleMuteActiveTab => {
+                let active_id = self
+                    .windows
+                    .get(&window_id)
+                    .and_then(|w| w.tabs.active_tab_id.clone());
+                if let Some(tid) = active_id {
+                    self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::ToggleMuteTab { tab_id: tid },
+                        target,
+                    );
+                }
+            }
+            ShortcutAction::SelectTabIndex(pos) => {
+                let target_id = self.windows.get(&window_id).and_then(|w| {
+                    if w.tabs.tabs.is_empty() {
+                        return None;
+                    }
+                    let idx = if pos >= 9 {
+                        w.tabs.tabs.len().saturating_sub(1)
+                    } else {
+                        pos.saturating_sub(1).min(w.tabs.tabs.len().saturating_sub(1))
+                    };
+                    w.tabs.tabs.get(idx).map(|t| t.id.clone())
+                });
+                if let Some(tid) = target_id {
+                    self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::SelectTab { tab_id: tid },
+                        target,
+                    );
+                }
             }
         }
     }

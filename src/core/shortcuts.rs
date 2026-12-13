@@ -41,6 +41,9 @@ pub enum ShortcutAction {
     ToggleForceDark,
     TogglePip,
     ToggleNotesPanel,
+    CopyCleanUrl,
+    ToggleMuteActiveTab,
+    SelectTabIndex(usize),
 }
 
 impl ShortcutAction {
@@ -83,6 +86,17 @@ impl ShortcutAction {
             "toggle_force_dark" => Some(Self::ToggleForceDark),
             "toggle_pip" => Some(Self::TogglePip),
             "toggle_notes_panel" => Some(Self::ToggleNotesPanel),
+            "copy_clean_url" => Some(Self::CopyCleanUrl),
+            "toggle_mute_tab" => Some(Self::ToggleMuteActiveTab),
+            "select_tab_1" => Some(Self::SelectTabIndex(1)),
+            "select_tab_2" => Some(Self::SelectTabIndex(2)),
+            "select_tab_3" => Some(Self::SelectTabIndex(3)),
+            "select_tab_4" => Some(Self::SelectTabIndex(4)),
+            "select_tab_5" => Some(Self::SelectTabIndex(5)),
+            "select_tab_6" => Some(Self::SelectTabIndex(6)),
+            "select_tab_7" => Some(Self::SelectTabIndex(7)),
+            "select_tab_8" => Some(Self::SelectTabIndex(8)),
+            "select_tab_9" => Some(Self::SelectTabIndex(9)),
             _ => None,
         }
     }
@@ -191,6 +205,15 @@ pub fn normalize_tao_key(modifiers: ModifiersState, code: KeyCode) -> Option<(bo
         KeyCode::KeyY => "Y",
         KeyCode::KeyZ => "Z",
         KeyCode::Digit0 | KeyCode::Numpad0 => "0",
+        KeyCode::Digit1 | KeyCode::Numpad1 => "1",
+        KeyCode::Digit2 | KeyCode::Numpad2 => "2",
+        KeyCode::Digit3 | KeyCode::Numpad3 => "3",
+        KeyCode::Digit4 | KeyCode::Numpad4 => "4",
+        KeyCode::Digit5 | KeyCode::Numpad5 => "5",
+        KeyCode::Digit6 | KeyCode::Numpad6 => "6",
+        KeyCode::Digit7 | KeyCode::Numpad7 => "7",
+        KeyCode::Digit8 | KeyCode::Numpad8 => "8",
+        KeyCode::Digit9 | KeyCode::Numpad9 => "9",
         KeyCode::Equal | KeyCode::NumpadAdd => "+",
         KeyCode::Minus | KeyCode::NumpadSubtract => "-",
         KeyCode::Comma => ",",

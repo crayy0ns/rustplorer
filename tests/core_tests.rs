@@ -597,3 +597,14 @@ fn test_memory_stats_and_ultra_low_ram_defaults() {
     assert_eq!(evict.len(), 2);
     assert!(!evict.contains(&t3));
 }
+
+#[test]
+fn test_tab_index_mute_and_copy_clean_url_shortcuts() {
+    let cfg = AppConfig::default();
+    let map = ShortcutMap::from_config(&cfg.shortcuts);
+    assert_eq!(map.match_js(true, true, false, "U"), Some(ShortcutAction::CopyCleanUrl));
+    assert_eq!(map.match_js(true, false, false, "M"), Some(ShortcutAction::ToggleMuteActiveTab));
+    assert_eq!(map.match_js(true, false, false, "1"), Some(ShortcutAction::SelectTabIndex(1)));
+    assert_eq!(map.match_js(true, false, false, "5"), Some(ShortcutAction::SelectTabIndex(5)));
+    assert_eq!(map.match_js(true, false, false, "9"), Some(ShortcutAction::SelectTabIndex(9)));
+}

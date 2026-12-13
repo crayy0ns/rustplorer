@@ -316,6 +316,7 @@ pub enum ChromeCommand {
     DeleteNote {
         id: i64,
     },
+    CopyCleanUrl,
 }
 
 /// Returns true only when the IPC message originates from a trusted internal `about:*` / `rustplorer://about/*` page.

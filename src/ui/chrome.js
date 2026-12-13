@@ -397,6 +397,17 @@
     const loading = tab.is_loading && !tab.is_sleeping;
     $("btn-reload").innerHTML = loading ? SVG.stop : SVG.reload;
     $("btn-reload").title = loading ? "Stop (Esc)" : "Reload (Ctrl+R)";
+    const pbar = $("page-progress-bar");
+    if (pbar) {
+      if (loading) {
+        pbar.classList.remove("done");
+        pbar.classList.add("loading");
+      } else if (pbar.classList.contains("loading")) {
+        pbar.classList.remove("loading");
+        pbar.classList.add("done");
+        setTimeout(() => pbar.classList.remove("done"), 260);
+      }
+    }
 
     if (!omniboxFocused) {
       $("omnibox-input").value = tab.url === "about:newtab" ? "" : tab.url;
@@ -755,6 +766,8 @@
   function buildPaletteCatalog() {
     const actions = [
       { kind: "Command", title: "Toggle Split View (Side-by-Side)", kbd: "Ctrl+Alt+S", fn: () => send({ cmd: "toggle_split_view", partner_tab_id: null }) },
+      { kind: "Command", title: "Copy Clean URL (Strip Trackers)", kbd: "Ctrl+Shift+U", fn: () => send({ cmd: "copy_clean_url" }) },
+      { kind: "Command", title: "Mute / Unmute Active Tab", kbd: "Ctrl+M", fn: () => { const t = activeTab(); if (t) send({ cmd: "toggle_mute_tab", tab_id: t.id }); } },
       { kind: "Command", title: "Swap Split Panes", kbd: "", fn: () => send({ cmd: "swap_split_panes" }) },
       { kind: "Command", title: "Close Split View", kbd: "", fn: () => send({ cmd: "close_split_view" }) },
       { kind: "Command", title: "Toggle Zen Compact Mode", kbd: "Ctrl+Shift+C", fn: () => send({ cmd: "toggle_compact_mode" }) },
@@ -1078,6 +1091,7 @@
   });
 
   $("btn-zoom-pill").addEventListener("click", () => send({ cmd: "set_zoom", delta: null, reset: true }));
+  $("btn-copy-url").addEventListener("click", () => send({ cmd: "copy_clean_url" }));
   $("btn-reader").addEventListener("click", () => send({ cmd: "toggle_reader_mode" }));
   $("btn-bookmark-star").addEventListener("click", openBookmarkModal);
   $("btn-security").addEventListener("click", openShieldModal);
@@ -1408,7 +1422,7 @@
     const low = k.length === 1 ? k.toLowerCase() : k;
     if (e.ctrlKey || e.metaKey || e.altKey || k === "F12" || k === "F9") {
       if (
-        ["t", "w", "n", "p", "a", "l", "r", "f", "d", "b", "h", "j", "k", "o", "s", "e", "m", "g", "c", ",", "+", "=", "-", "0", "Tab", "ArrowLeft", "ArrowRight", "Home", "F12", "F9", "i"].includes(low) ||
+        ["t", "w", "n", "p", "a", "l", "r", "f", "d", "b", "h", "j", "k", "o", "s", "e", "m", "g", "c", "u", "1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "+", "=", "-", "0", "Tab", "ArrowLeft", "ArrowRight", "Home", "F12", "F9", "i"].includes(low) ||
         ["ArrowLeft", "ArrowRight", "Home", "F12", "F9", "Tab"].includes(k)
       ) {
         const isEditable = e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA";

@@ -365,6 +365,17 @@ pub fn default_shortcuts() -> HashMap<String, String> {
         ("toggle_force_dark", "Alt+Shift+D"),
         ("toggle_pip", "Alt+P"),
         ("toggle_notes_panel", "Alt+N"),
+        ("copy_clean_url", "Ctrl+Shift+U"),
+        ("toggle_mute_tab", "Ctrl+M"),
+        ("select_tab_1", "Ctrl+1"),
+        ("select_tab_2", "Ctrl+2"),
+        ("select_tab_3", "Ctrl+3"),
+        ("select_tab_4", "Ctrl+4"),
+        ("select_tab_5", "Ctrl+5"),
+        ("select_tab_6", "Ctrl+6"),
+        ("select_tab_7", "Ctrl+7"),
+        ("select_tab_8", "Ctrl+8"),
+        ("select_tab_9", "Ctrl+9"),
     ];
     pairs
         .into_iter()
