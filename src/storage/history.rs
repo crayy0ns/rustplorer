@@ -1,6 +1,6 @@
 use crate::error::Result;
 use crate::storage::db::Database;
-use chrono::{TimeZone, Utc};
+use chrono::{NaiveDate, TimeZone, Utc};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
@@ -52,7 +52,7 @@ impl Database {
             title.trim()
         };
 
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO history (url, title, favicon, visit_count, last_visited)
              VALUES (?1, ?2, ?3, 1, ?4)
              ON CONFLICT(url) DO UPDATE SET
@@ -60,8 +60,8 @@ impl Database {
                favicon = CASE WHEN excluded.favicon != '' THEN excluded.favicon ELSE history.favicon END,
                visit_count = history.visit_count + 1,
                last_visited = excluded.last_visited",
-            params![url, clean_title, favicon, now],
         )?;
+        stmt.execute(params![url, clean_title, favicon, now])?;
         Ok(())
     }
 
@@ -69,13 +69,13 @@ impl Database {
         if url.is_empty() || url.starts_with("about:") || url.starts_with("rustplorer://") {
             return Ok(());
         }
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "UPDATE history
              SET title = CASE WHEN ?1 != '' THEN ?1 ELSE title END,
                  favicon = CASE WHEN ?2 != '' THEN ?2 ELSE favicon END
              WHERE url = ?3",
-            params![title.trim(), favicon.trim(), url],
         )?;
+        stmt.execute(params![title.trim(), favicon.trim(), url])?;
         Ok(())
     }
 
@@ -119,38 +119,44 @@ impl Database {
     }
 
     pub fn delete_history_entry(&self, id: i64) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM history WHERE id = ?1", params![id])?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM history WHERE id = ?1")?;
+        stmt.execute(params![id])?;
         Ok(())
     }
 
     pub fn delete_history_by_domain(&self, domain: &str) -> Result<usize> {
         let needle = format!("%{}%", domain.trim().to_lowercase());
-        let deleted = self.conn.execute(
-            "DELETE FROM history WHERE LOWER(url) LIKE ?1",
-            params![needle],
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM history WHERE LOWER(url) LIKE ?1")?;
+        let deleted = stmt.execute(params![needle])?;
         Ok(deleted)
     }
 
     pub fn delete_history_by_day(&self, yyyy_mm_dd: &str) -> Result<usize> {
-        let entries = self.list_history(None, 10000)?;
-        let mut count = 0usize;
-        for entry in entries {
-            if entry.date_group == yyyy_mm_dd {
-                self.delete_history_entry(entry.id)?;
-                count += 1;
-            }
-        }
-        Ok(count)
+        let Ok(date) = NaiveDate::parse_from_str(yyyy_mm_dd.trim(), "%Y-%m-%d") else {
+            return Ok(0);
+        };
+        let Some(start_naive) = date.and_hms_opt(0, 0, 0) else {
+            return Ok(0);
+        };
+        let start_ts = Utc.from_utc_datetime(&start_naive).timestamp();
+        let end_ts = start_ts + 86400;
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM history WHERE last_visited >= ?1 AND last_visited < ?2")?;
+        let deleted = stmt.execute(params![start_ts, end_ts])?;
+        Ok(deleted)
     }
 
     pub fn clear_history_range(&self, range: ClearTimeRange) -> Result<usize> {
         let cutoff = range.cutoff_timestamp();
-        let deleted = self.conn.execute(
-            "DELETE FROM history WHERE last_visited >= ?1",
-            params![cutoff],
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM history WHERE last_visited >= ?1")?;
+        let deleted = stmt.execute(params![cutoff])?;
         Ok(deleted)
     }
 }

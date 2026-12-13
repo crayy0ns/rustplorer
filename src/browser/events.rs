@@ -73,4 +73,15 @@ pub enum AppEvent {
         total_mb: usize,
         process_count: usize,
     },
+    BookmarksReloaded {
+        window_id: WindowId,
+        bookmarks: Vec<crate::storage::bookmarks::Bookmark>,
+        folders: Vec<String>,
+        push_to_page: bool,
+    },
+    RetryDownloadReady {
+        window_id: WindowId,
+        id: String,
+        url: String,
+    },
 }

@@ -162,6 +162,10 @@ enum DbCmd {
         tabs: Vec<SessionTabRecord>,
         reply: Reply<()>,
     },
+    SaveSessionFireAndForget {
+        groups: Vec<SessionGroupRecord>,
+        tabs: Vec<SessionTabRecord>,
+    },
     LoadSession {
         reply: Reply<SessionSnapshot>,
     },
@@ -187,19 +191,30 @@ enum DbCmd {
     Shutdown,
 }
 
+enum QueryCmd {
+    Run(Box<dyn FnOnce() + Send>),
+    Shutdown,
+}
+
 /// Non-blocking SQLite service running on a dedicated background worker thread.
 #[derive(Clone)]
 pub struct StorageService {
     tx: Sender<DbCmd>,
+    query_tx: Sender<QueryCmd>,
 }
 
 pub struct StorageHandle {
     pub service: StorageService,
     join_handle: Option<JoinHandle<()>>,
+    query_handle: Option<JoinHandle<()>>,
 }
 
 impl StorageHandle {
     pub fn shutdown(mut self) {
+        let _ = self.service.query_tx.send(QueryCmd::Shutdown);
+        if let Some(handle) = self.query_handle.take() {
+            let _ = handle.join();
+        }
         let _ = self.service.tx.send(DbCmd::Shutdown);
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
@@ -212,6 +227,7 @@ impl StorageService {
     pub fn start(db_path: PathBuf) -> Result<StorageHandle> {
         let db = Database::open(&db_path)?;
         let (tx, rx) = mpsc::channel::<DbCmd>();
+        let (query_tx, query_rx) = mpsc::channel::<QueryCmd>();
 
         let join_handle = std::thread::Builder::new()
             .name("rustplorer-sqlite".to_string())
@@ -379,6 +395,11 @@ impl StorageService {
                         } => {
                             let _ = reply.send(db.save_session(&groups, &tabs));
                         }
+                        DbCmd::SaveSessionFireAndForget { groups, tabs } => {
+                            if let Err(e) = db.save_session(&groups, &tabs) {
+                                warn!("Failed to checkpoint session: {e}");
+                            }
+                        }
                         DbCmd::LoadSession { reply } => {
                             let _ = reply.send(db.load_session());
                         }
@@ -409,9 +430,22 @@ impl StorageService {
             })
             .map_err(BrowserError::Io)?;
 
+        let query_handle = std::thread::Builder::new()
+            .name("rustplorer-query".to_string())
+            .spawn(move || {
+                while let Ok(cmd) = query_rx.recv() {
+                    match cmd {
+                        QueryCmd::Run(job) => job(),
+                        QueryCmd::Shutdown => break,
+                    }
+                }
+            })
+            .map_err(BrowserError::Io)?;
+
         Ok(StorageHandle {
-            service: Self { tx },
+            service: Self { tx, query_tx },
             join_handle: Some(join_handle),
+            query_handle: Some(query_handle),
         })
     }
 
@@ -424,17 +458,17 @@ impl StorageService {
             .map_err(|e| BrowserError::Channel(e.to_string()))?
     }
 
-    /// Dispatches a read/query on a background thread and invokes `on_done` without blocking the UI thread.
+    /// Dispatches a read/query on the persistent background query worker without spawning a thread per call.
     pub fn spawn_query<T: Send + 'static>(
         &self,
         work: impl FnOnce(StorageService) -> Result<T> + Send + 'static,
         on_done: impl FnOnce(Result<T>) + Send + 'static,
     ) {
         let svc = self.clone();
-        std::thread::spawn(move || {
+        let _ = self.query_tx.send(QueryCmd::Run(Box::new(move || {
             let res = work(svc);
             on_done(res);
-        });
+        })));
     }
 
     pub fn record_history_fire_and_forget(&self, url: String, title: String, favicon: String) {
@@ -478,6 +512,16 @@ impl StorageService {
 
     pub fn shrink_memory_fire_and_forget(&self) {
         let _ = self.tx.send(DbCmd::ShrinkMemory);
+    }
+
+    pub fn save_session_fire_and_forget(
+        &self,
+        groups: Vec<SessionGroupRecord>,
+        tabs: Vec<SessionTabRecord>,
+    ) {
+        let _ = self
+            .tx
+            .send(DbCmd::SaveSessionFireAndForget { groups, tabs });
     }
 
     pub fn upsert_bookmark(

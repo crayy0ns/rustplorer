@@ -4,8 +4,7 @@ use crate::browser::webview_host::{
     build_chrome_webview, build_popup_webview, build_tab_webview, set_webview_low_memory,
     ContextPool, NavPolicy,
 };
-use crate::config::{AppConfig, TabLayout};
-use crate::core::memory::measure_browser_memory;
+use crate::config::{AppConfig, TabLayout, ThemeMode};
 use crate::core::reader::ReaderStore;
 use crate::core::tabs::{TabId, TabManager};
 use crate::error::{BrowserError, Result};
@@ -32,18 +31,48 @@ pub struct OverlayState {
     pub right_overlay_width: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RectKey {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl RectKey {
+    fn from_rect(rect: &Rect, scale: f64) -> Self {
+        let pos = rect.position.to_logical::<f64>(scale);
+        let sz = rect.size.to_logical::<f64>(scale);
+        Self {
+            x: pos.x.round() as i32,
+            y: pos.y.round() as i32,
+            w: sz.width.round() as i32,
+            h: sz.height.round() as i32,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TabViewState {
+    last_bounds: Option<RectKey>,
+    last_visible: Option<bool>,
+    last_low_memory: Option<bool>,
+}
+
 /// Manages a single browser window, its Chrome WebView, and its per-tab content WebViews.
 pub struct BrowserWindow {
     pub id: WindowId,
     pub window: Window,
     pub chrome_webview: WebView,
     pub tab_webviews: HashMap<TabId, WebView>,
+    pub tab_view_states: HashMap<TabId, TabViewState>,
     pub tabs: TabManager,
     pub is_private: bool,
     pub ctx_pool: ContextPool,
     pub reader_store: ReaderStore,
     pub overlay: OverlayState,
     pub cached_toolbar_bookmarks: Vec<Bookmark>,
+    pub cached_bookmarks_version: u64,
     pub cached_active_bookmarked: bool,
     pub panic_active: bool,
     pub pre_panic_muted_ids: Vec<TabId>,
@@ -56,10 +85,17 @@ pub struct BrowserWindow {
     pub cached_active_force_dark: bool,
     pub live_ram_mb: usize,
     pub live_process_count: usize,
+    pub last_synced_downloads_count: usize,
+    pub last_chrome_size: Option<(i32, i32)>,
+    pub is_minimized: bool,
+    pub last_maximized: bool,
     pub is_fullscreen: bool,
+    pub browser_fullscreen: bool,
+    pub page_fullscreen: bool,
     pub was_maximized_before_fs: bool,
     pub menu_popup: Option<(Window, WebView)>,
     pub menu_popup_opened_at: Option<std::time::Instant>,
+    pub menu_popup_closed_by_blur_at: Option<std::time::Instant>,
 }
 
 impl BrowserWindow {
@@ -111,19 +147,22 @@ impl BrowserWindow {
             cfg.tabs.default_groups.clone()
         };
 
-        let mem = measure_browser_memory();
+        let last_maximized = window.is_maximized();
+        let init_size = window.inner_size().to_logical::<f64>(window.scale_factor());
 
         Ok(Self {
             id: window_id,
             window,
             chrome_webview,
             tab_webviews: HashMap::new(),
+            tab_view_states: HashMap::new(),
             tabs: TabManager::new(&default_groups),
             is_private,
             ctx_pool,
             reader_store: ReaderStore::new(),
             overlay: OverlayState::default(),
             cached_toolbar_bookmarks: Vec::new(),
+            cached_bookmarks_version: 0,
             cached_active_bookmarked: false,
             panic_active: false,
             pre_panic_muted_ids: Vec::new(),
@@ -134,18 +173,46 @@ impl BrowserWindow {
             compact_reveal: false,
             notes_panel_open: false,
             cached_active_force_dark: false,
-            live_ram_mb: mem.total_mb,
-            live_process_count: mem.process_count,
+            live_ram_mb: 0,
+            live_process_count: 1,
+            last_synced_downloads_count: 0,
+            last_chrome_size: Some((
+                init_size.width.max(100.0).round() as i32,
+                init_size.height.max(100.0).round() as i32,
+            )),
+            is_minimized: false,
+            last_maximized,
             is_fullscreen: false,
+            browser_fullscreen: false,
+            page_fullscreen: false,
             was_maximized_before_fs: false,
             menu_popup: None,
             menu_popup_opened_at: None,
+            menu_popup_closed_by_blur_at: None,
         })
     }
 
-    /// Toggles native OS borderless fullscreen (unmaximizing first on Windows) and forces content edge-to-edge.
+    /// Toggles browser-initiated fullscreen (F11).
     pub fn set_fullscreen(&mut self, active: bool, config: &AppConfig) {
+        self.browser_fullscreen = active;
+        if !active {
+            self.page_fullscreen = false;
+        }
+        self.apply_fullscreen_state(config);
+    }
+
+    /// Updates page-initiated HTML5 fullscreen without clobbering F11 browser fullscreen.
+    pub fn set_page_fullscreen(&mut self, active: bool, config: &AppConfig) {
+        if self.page_fullscreen == active {
+            return;
+        }
+        self.page_fullscreen = active;
+        self.apply_fullscreen_state(config);
+    }
+
+    fn apply_fullscreen_state(&mut self, config: &AppConfig) {
         self.close_menu_popup();
+        let active = self.browser_fullscreen || self.page_fullscreen;
         if self.is_fullscreen == active {
             return;
         }
@@ -167,6 +234,7 @@ impl BrowserWindow {
                 self.was_maximized_before_fs = false;
             }
         }
+        self.last_maximized = self.window.is_maximized();
         self.relayout(config);
     }
 
@@ -265,45 +333,81 @@ impl BrowserWindow {
         )
     }
 
-    pub fn relayout(&self, config: &AppConfig) {
+    pub fn relayout(&mut self, config: &AppConfig) {
         let scale = self.window.scale_factor();
         let size = self.window.inner_size().to_logical::<f64>(scale);
-        let full = Rect {
-            position: LogicalPosition::new(0.0, 0.0).into(),
-            size: WryLogicalSize::new(size.width.max(100.0), size.height.max(100.0)).into(),
-        };
-        if let Err(e) = self.chrome_webview.set_bounds(full) {
-            warn!("Failed to resize chrome webview: {e}");
+        let cw = size.width.max(100.0);
+        let ch = size.height.max(100.0);
+        let chrome_key = (cw.round() as i32, ch.round() as i32);
+        if self.last_chrome_size != Some(chrome_key) {
+            let full = Rect {
+                position: LogicalPosition::new(0.0, 0.0).into(),
+                size: WryLogicalSize::new(cw, ch).into(),
+            };
+            if let Err(e) = self.chrome_webview.set_bounds(full) {
+                warn!("Failed to resize chrome webview: {e}");
+            } else {
+                self.last_chrome_size = Some(chrome_key);
+            }
         }
 
-        let active_id = self.tabs.active_tab_id.as_deref();
+        let active_id = self.tabs.active_tab_id.as_deref().map(str::to_string);
         let valid_split_id = self
             .split_tab_id
             .as_deref()
-            .filter(|sid| Some(*sid) != active_id && self.tab_webviews.contains_key(*sid));
+            .filter(|sid| active_id.as_deref() != Some(*sid) && self.tab_webviews.contains_key(*sid))
+            .map(str::to_string);
 
         if let Some(split_id) = valid_split_id {
             let (left_rect, right_rect) = self.split_bounds(config);
+            let left_key = RectKey::from_rect(&left_rect, scale);
+            let right_key = RectKey::from_rect(&right_rect, scale);
             for (tid, wv) in &self.tab_webviews {
-                let is_left = active_id == Some(tid.as_str());
-                let is_right = tid.as_str() == split_id;
+                let is_left = active_id.as_deref() == Some(tid.as_str());
+                let is_right = tid.as_str() == split_id.as_str();
                 let show = (is_left || is_right) && !self.overlay.modal_open && !self.panic_active;
-                if is_left {
-                    let _ = wv.set_bounds(left_rect);
-                } else if is_right {
-                    let _ = wv.set_bounds(right_rect);
+                let low = !(is_left || is_right) || self.panic_active || self.is_minimized;
+                let st = self.tab_view_states.entry(tid.clone()).or_default();
+                if show {
+                    let (target_rect, target_key) = if is_left {
+                        (left_rect, left_key)
+                    } else {
+                        (right_rect, right_key)
+                    };
+                    if st.last_bounds != Some(target_key) {
+                        let _ = wv.set_bounds(target_rect);
+                        st.last_bounds = Some(target_key);
+                    }
                 }
-                let _ = wv.set_visible(show);
-                set_webview_low_memory(wv, !(is_left || is_right) || self.panic_active);
+                if st.last_visible != Some(show) {
+                    let _ = wv.set_visible(show);
+                    st.last_visible = Some(show);
+                }
+                if st.last_low_memory != Some(low) {
+                    set_webview_low_memory(wv, low);
+                    st.last_low_memory = Some(low);
+                }
             }
         } else {
             let content_rect = self.content_bounds(config);
+            let content_key = RectKey::from_rect(&content_rect, scale);
             for (tid, wv) in &self.tab_webviews {
-                let is_active = active_id == Some(tid.as_str());
+                let is_active = active_id.as_deref() == Some(tid.as_str());
                 let should_show = is_active && !self.overlay.modal_open && !self.panic_active;
-                let _ = wv.set_bounds(content_rect);
-                let _ = wv.set_visible(should_show);
-                set_webview_low_memory(wv, !is_active || self.panic_active);
+                let low = !is_active || self.panic_active || self.is_minimized;
+                let st = self.tab_view_states.entry(tid.clone()).or_default();
+                if should_show && st.last_bounds != Some(content_key) {
+                    let _ = wv.set_bounds(content_rect);
+                    st.last_bounds = Some(content_key);
+                }
+                if st.last_visible != Some(should_show) {
+                    let _ = wv.set_visible(should_show);
+                    st.last_visible = Some(should_show);
+                }
+                if st.last_low_memory != Some(low) {
+                    set_webview_low_memory(wv, low);
+                    st.last_low_memory = Some(low);
+                }
             }
         }
     }
@@ -351,9 +455,23 @@ impl BrowserWindow {
             proxy,
         )?;
 
-        set_webview_low_memory(&wv, !make_active || self.panic_active);
+        let low_mem = !make_active || self.panic_active || self.is_minimized;
+        set_webview_low_memory(&wv, low_mem);
+        let scale = self.window.scale_factor();
+        self.tab_view_states.insert(
+            tab_id.clone(),
+            TabViewState {
+                last_bounds: Some(RectKey::from_rect(&bounds, scale)),
+                last_visible: Some(visible),
+                last_low_memory: Some(low_mem),
+            },
+        );
         self.tab_webviews.insert(tab_id.clone(), wv);
         if make_active {
+            if self.page_fullscreen {
+                self.page_fullscreen = false;
+                self.apply_fullscreen_state(&cfg_snap);
+            }
             self.hide_inactive_tabs(&tab_id);
         }
         self.enforce_ram_budget(cfg_snap.tabs.max_loaded_tabs);
@@ -396,6 +514,16 @@ impl BrowserWindow {
                 proxy,
             )?;
             let _ = wv.zoom(tab.zoom_level);
+            set_webview_low_memory(&wv, true);
+            let scale = self.window.scale_factor();
+            self.tab_view_states.insert(
+                tab.id.clone(),
+                TabViewState {
+                    last_bounds: Some(RectKey::from_rect(&bounds, scale)),
+                    last_visible: Some(false),
+                    last_low_memory: Some(true),
+                },
+            );
             self.tab_webviews.insert(tab.id.clone(), wv);
         }
         if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
@@ -415,6 +543,7 @@ impl BrowserWindow {
         user_content_css: &str,
         proxy: EventLoopProxy<AppEvent>,
     ) -> Result<()> {
+        let prev_active = self.tabs.active_tab_id.clone();
         if !self.tabs.set_active(tab_id) {
             return Ok(());
         }
@@ -424,9 +553,14 @@ impl BrowserWindow {
         }
 
         let cfg_snap = config.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if prev_active.as_deref() != Some(tab_id) && self.page_fullscreen {
+            self.page_fullscreen = false;
+            self.apply_fullscreen_state(&cfg_snap);
+        }
         if !self.tab_webviews.contains_key(tab_id) {
             if let Some(tab) = self.tabs.get_tab(tab_id).cloned() {
                 let bounds = self.content_bounds(&cfg_snap);
+                let visible = !self.overlay.modal_open && !self.panic_active;
                 let wv = build_tab_webview(
                     &self.window,
                     self.id,
@@ -436,7 +570,7 @@ impl BrowserWindow {
                     self.is_private,
                     tab.is_muted,
                     bounds,
-                    !self.overlay.modal_open && !self.panic_active,
+                    visible,
                     &mut self.ctx_pool,
                     config.clone(),
                     nav_policy,
@@ -444,7 +578,19 @@ impl BrowserWindow {
                     proxy,
                 )?;
                 let _ = wv.zoom(tab.zoom_level);
+                let scale = self.window.scale_factor();
+                self.tab_view_states.insert(
+                    tab.id.clone(),
+                    TabViewState {
+                        last_bounds: Some(RectKey::from_rect(&bounds, scale)),
+                        last_visible: Some(visible),
+                        last_low_memory: Some(self.panic_active || self.is_minimized),
+                    },
+                );
                 self.tab_webviews.insert(tab.id.clone(), wv);
+                if let Some(t) = self.tabs.get_tab_mut(tab_id) {
+                    t.is_loading = !t.url.starts_with("about:");
+                }
             }
         }
 
@@ -454,39 +600,62 @@ impl BrowserWindow {
         Ok(())
     }
 
-    fn hide_inactive_tabs(&self, active_id: &str) {
-        let split_id = self.split_tab_id.as_deref();
+    fn hide_inactive_tabs(&mut self, active_id: &str) {
+        let split_id = self.split_tab_id.clone();
         for (tid, wv) in &self.tab_webviews {
-            let keep = tid == active_id || split_id == Some(tid.as_str());
+            let keep = tid == active_id || split_id.as_deref() == Some(tid.as_str());
             let show = keep && !self.overlay.modal_open && !self.panic_active;
-            let _ = wv.set_visible(show);
-            set_webview_low_memory(wv, !keep || self.panic_active);
+            let low = !keep || self.panic_active || self.is_minimized;
+            let st = self.tab_view_states.entry(tid.clone()).or_default();
+            if st.last_visible != Some(show) {
+                let _ = wv.set_visible(show);
+                st.last_visible = Some(show);
+            }
+            if st.last_low_memory != Some(low) {
+                set_webview_low_memory(wv, low);
+                st.last_low_memory = Some(low);
+            }
         }
     }
 
-    pub fn set_window_minimized_memory(&self, minimized: bool) {
+    pub fn set_window_minimized_memory(&mut self, minimized: bool) {
+        if self.is_minimized == minimized {
+            return;
+        }
+        self.is_minimized = minimized;
         if minimized {
             set_webview_low_memory(&self.chrome_webview, true);
-            for wv in self.tab_webviews.values() {
-                set_webview_low_memory(wv, true);
+            for (tid, wv) in &self.tab_webviews {
+                let st = self.tab_view_states.entry(tid.clone()).or_default();
+                if st.last_low_memory != Some(true) {
+                    set_webview_low_memory(wv, true);
+                    st.last_low_memory = Some(true);
+                }
             }
         } else {
-            let active_id = self.tabs.active_tab_id.as_deref();
-            let split_id = self.split_tab_id.as_deref();
+            let active_id = self.tabs.active_tab_id.clone();
+            let split_id = self.split_tab_id.clone();
             for (tid, wv) in &self.tab_webviews {
-                let keep = active_id == Some(tid.as_str()) || split_id == Some(tid.as_str());
-                set_webview_low_memory(wv, !keep || self.panic_active);
+                let keep = active_id.as_deref() == Some(tid.as_str())
+                    || split_id.as_deref() == Some(tid.as_str());
+                let low = !keep || self.panic_active;
+                let st = self.tab_view_states.entry(tid.clone()).or_default();
+                if st.last_low_memory != Some(low) {
+                    set_webview_low_memory(wv, low);
+                    st.last_low_memory = Some(low);
+                }
             }
         }
     }
 
     pub fn enforce_ram_budget(&mut self, max_loaded: usize) {
         let loaded_ids: HashSet<String> = self.tab_webviews.keys().cloned().collect();
-        let to_sleep = self.tabs.lru_eviction_candidates(max_loaded, &loaded_ids);
+        let to_sleep = self.tabs.lru_eviction_candidates_excluding(
+            max_loaded,
+            &loaded_ids,
+            self.split_tab_id.as_deref(),
+        );
         for tid in to_sleep {
-            if self.split_tab_id.as_deref() == Some(tid.as_str()) {
-                continue;
-            }
             self.sleep_tab(&tid);
         }
         self.prune_unused_containers();
@@ -500,6 +669,7 @@ impl BrowserWindow {
                 continue;
             }
             if self.tab_webviews.remove(&tid).is_some() {
+                self.tab_view_states.remove(&tid);
                 if let Some(tab) = self.tabs.get_tab_mut(&tid) {
                     tab.is_sleeping = true;
                     tab.is_loading = false;
@@ -592,6 +762,7 @@ impl BrowserWindow {
             return;
         }
         if self.tab_webviews.remove(tab_id).is_some() {
+            self.tab_view_states.remove(tab_id);
             if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
                 tab.is_sleeping = true;
                 tab.is_loading = false;
@@ -604,8 +775,10 @@ impl BrowserWindow {
             self.split_tab_id = None;
         }
         self.tab_webviews.remove(tab_id);
+        self.tab_view_states.remove(tab_id);
         self.reader_store.remove(tab_id);
         self.tabs.close_tab(tab_id);
+        self.prune_unused_containers();
     }
 
     pub fn navigate_active(&mut self, url: &str) {
@@ -764,8 +937,22 @@ impl BrowserWindow {
     }
 
     pub fn close_menu_popup(&mut self) {
-        self.menu_popup = None;
+        if let Some((w, _)) = self.menu_popup.take() {
+            w.set_visible(false);
+        }
         self.menu_popup_opened_at = None;
+    }
+
+    pub fn close_menu_popup_from_blur(&mut self) {
+        if self.menu_popup.is_some() {
+            self.menu_popup_closed_by_blur_at = Some(std::time::Instant::now());
+            self.close_menu_popup();
+        }
+    }
+
+    pub fn menu_popup_recently_closed_by_blur(&self) -> bool {
+        self.menu_popup_closed_by_blur_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(220))
     }
 
     pub fn is_menu_popup_id(&self, id: WindowId) -> bool {
@@ -889,13 +1076,18 @@ impl BrowserWindow {
         let x = pos.x + (clamped_x * scale).round() as i32;
         let y = pos.y + (clamped_y * scale).round() as i32;
 
+        let is_light_theme = {
+            let cfg = config.read().unwrap_or_else(|e| e.into_inner());
+            cfg.appearance.theme == ThemeMode::Light
+        };
+
         let mut wb = WindowBuilder::new()
             .with_title(title)
             .with_decorations(false)
             .with_resizable(false)
             .with_always_on_top(true)
             .with_transparent(false)
-            .with_visible(true)
+            .with_visible(false)
             .with_inner_size(LogicalSize::new(popup_w, popup_h))
             .with_position(tao::dpi::PhysicalPosition::new(x, y));
 
@@ -920,6 +1112,7 @@ impl BrowserWindow {
             y,
             (popup_w * scale).round() as i32,
             (popup_h * scale).round() as i32,
+            is_light_theme,
         );
 
         let parent_wid = self.window.id();
@@ -928,16 +1121,19 @@ impl BrowserWindow {
             parent_wid,
             url,
             init_script,
+            is_light_theme,
             &mut self.ctx_pool,
             config,
             user_chrome_css,
             proxy,
         ) {
             Ok(wv) => {
+                popup_win.set_visible(true);
                 popup_win.set_focus();
                 let _ = wv.focus();
                 self.menu_popup = Some((popup_win, wv));
                 self.menu_popup_opened_at = Some(std::time::Instant::now());
+                self.menu_popup_closed_by_blur_at = None;
             }
             Err(e) => {
                 warn!("Failed to build popup webview: {e}");
@@ -962,7 +1158,7 @@ impl BrowserWindow {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_popup_win32_style(window: &Window, x: i32, y: i32, w: i32, h: i32) {
+fn apply_popup_win32_style(window: &Window, x: i32, y: i32, w: i32, h: i32, is_light: bool) {
     #[link(name = "user32")]
     extern "system" {
         fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
@@ -1002,9 +1198,9 @@ fn apply_popup_win32_style(window: &Window, x: i32, y: i32, w: i32, h: i32) {
     const SWP_NOZORDER: u32 = 0x0004;
     const SWP_NOACTIVATE: u32 = 0x0010;
     let hwnd = window.hwnd();
-    let dark: i32 = 1;
+    let dark: i32 = if is_light { 0 } else { 1 };
     let round: i32 = 2;
-    let border_color: u32 = 0x0036_2a2a;
+    let border_color: u32 = if is_light { 0x00d8_d4d4 } else { 0x0036_2a2a };
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE);
         let next_style = (style
@@ -1050,7 +1246,7 @@ fn apply_popup_win32_style(window: &Window, x: i32, y: i32, w: i32, h: i32) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn apply_popup_win32_style(_window: &Window, _x: i32, _y: i32, _w: i32, _h: i32) {}
+fn apply_popup_win32_style(_window: &Window, _x: i32, _y: i32, _w: i32, _h: i32, _is_light: bool) {}
 
 #[cfg(target_os = "windows")]
 fn apply_win11_dark_mode(window: &Window) {

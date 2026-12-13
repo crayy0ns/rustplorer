@@ -35,20 +35,16 @@ impl Database {
             title.trim()
         };
 
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO goon_stash (title, url, category, notes, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(url) DO UPDATE SET
                title = excluded.title,
                category = excluded.category,
-               notes = excluded.notes",
-            params![clean_title, url.trim(), clean_cat, notes.trim(), now],
+               notes = excluded.notes
+             RETURNING id, title, url, category, notes, created_at",
         )?;
-
-        let mut stmt = self.conn.prepare(
-            "SELECT id, title, url, category, notes, created_at FROM goon_stash WHERE url = ?1",
-        )?;
-        let mut rows = stmt.query(params![url.trim()])?;
+        let mut rows = stmt.query(params![clean_title, url.trim(), clean_cat, notes.trim(), now])?;
         if let Some(row) = rows.next()? {
             Ok(GoonStashItem {
                 id: row.get(0)?,
@@ -94,13 +90,16 @@ impl Database {
     }
 
     pub fn delete_goon_stash(&self, id: i64) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM goon_stash WHERE id = ?1", params![id])?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM goon_stash WHERE id = ?1")?;
+        stmt.execute(params![id])?;
         Ok(())
     }
 
     pub fn clear_goon_stash(&self) -> Result<usize> {
-        let deleted = self.conn.execute("DELETE FROM goon_stash", [])?;
+        let mut stmt = self.conn.prepare_cached("DELETE FROM goon_stash")?;
+        let deleted = stmt.execute([])?;
         Ok(deleted)
     }
 }

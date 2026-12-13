@@ -260,27 +260,49 @@ pub fn encode_query(input: &str) -> String {
 /// Fuzzy subsequence + substring scorer. Higher score = better match.
 pub fn fuzzy_score(query: &str, target: &str) -> Option<i64> {
     let q = query.trim().to_lowercase();
-    if q.is_empty() {
+    let mut scratch = String::new();
+    fuzzy_score_prelowered(&q, target, &mut scratch)
+}
+
+fn lowercase_into(src: &str, dst: &mut String) {
+    dst.clear();
+    if src.is_ascii() {
+        dst.reserve(src.len());
+        for b in src.bytes() {
+            dst.push(b.to_ascii_lowercase() as char);
+        }
+    } else {
+        for c in src.chars() {
+            for lc in c.to_lowercase() {
+                dst.push(lc);
+            }
+        }
+    }
+}
+
+fn fuzzy_score_prelowered(q_lower: &str, target: &str, scratch: &mut String) -> Option<i64> {
+    if q_lower.is_empty() {
         return Some(0);
     }
-    let t = target.to_lowercase();
+    lowercase_into(target, scratch);
+    let t = scratch.as_str();
 
-    if t == q {
+    if t == q_lower {
         return Some(1000);
     }
-    if t.starts_with(&q) {
+    if t.starts_with(q_lower) {
         return Some(850 - (t.len() as i64).min(200));
     }
-    if let Some(idx) = t.find(&q) {
+    if let Some(idx) = t.find(q_lower) {
         return Some(700 - (idx as i64 * 2).min(300));
     }
 
     // Subsequence fuzzy match
-    let mut t_chars = t.char_indices().peekable();
+    let mut t_chars = t.char_indices();
     let mut score: i64 = 300;
     let mut prev_idx: Option<usize> = None;
 
-    for qc in q.chars() {
+    for qc in q_lower.chars() {
         let mut found = None;
         for (idx, tc) in t_chars.by_ref() {
             if tc == qc {
@@ -340,11 +362,14 @@ pub fn autocomplete(
         return items;
     }
 
+    let q_lower = trimmed.to_lowercase();
+    let mut scratch = String::with_capacity(128);
+
     // Search engine shortcut hint if typing `@...`
     if trimmed.starts_with('@') && !trimmed.contains(' ') {
         for engine in &config.search.engines {
-            if let Some(s) = fuzzy_score(trimmed, &engine.keyword)
-                .or_else(|| fuzzy_score(trimmed, &engine.name))
+            if let Some(s) = fuzzy_score_prelowered(&q_lower, &engine.keyword, &mut scratch)
+                .or_else(|| fuzzy_score_prelowered(&q_lower, &engine.name, &mut scratch))
             {
                 items.push(AutocompleteItem {
                     kind: AutocompleteKind::SearchShortcut,
@@ -363,8 +388,8 @@ pub fn autocomplete(
         if tab.url == "about:newtab" {
             continue;
         }
-        let title_score = fuzzy_score(trimmed, &tab.title).unwrap_or(-1);
-        let url_score = fuzzy_score(trimmed, &tab.url).unwrap_or(-1);
+        let title_score = fuzzy_score_prelowered(&q_lower, &tab.title, &mut scratch).unwrap_or(-1);
+        let url_score = fuzzy_score_prelowered(&q_lower, &tab.url, &mut scratch).unwrap_or(-1);
         let best = title_score.max(url_score);
         if best >= 0 {
             items.push(AutocompleteItem {
@@ -380,9 +405,9 @@ pub fn autocomplete(
 
     // 2. Bookmarks
     for bm in bookmarks {
-        let s_title = fuzzy_score(trimmed, &bm.title).unwrap_or(-1);
-        let s_url = fuzzy_score(trimmed, &bm.url).unwrap_or(-1);
-        let s_tags = fuzzy_score(trimmed, &bm.tags).unwrap_or(-1);
+        let s_title = fuzzy_score_prelowered(&q_lower, &bm.title, &mut scratch).unwrap_or(-1);
+        let s_url = fuzzy_score_prelowered(&q_lower, &bm.url, &mut scratch).unwrap_or(-1);
+        let s_tags = fuzzy_score_prelowered(&q_lower, &bm.tags, &mut scratch).unwrap_or(-1);
         let best = s_title.max(s_url).max(s_tags);
         if best >= 0 {
             items.push(AutocompleteItem {
@@ -398,8 +423,8 @@ pub fn autocomplete(
 
     // 3. History (frecency boosted)
     for h in history {
-        let s_title = fuzzy_score(trimmed, &h.title).unwrap_or(-1);
-        let s_url = fuzzy_score(trimmed, &h.url).unwrap_or(-1);
+        let s_title = fuzzy_score_prelowered(&q_lower, &h.title, &mut scratch).unwrap_or(-1);
+        let s_url = fuzzy_score_prelowered(&q_lower, &h.url, &mut scratch).unwrap_or(-1);
         let best = s_title.max(s_url);
         if best >= 0 {
             let frecency = (h.visit_count * 12).min(180);
@@ -416,7 +441,9 @@ pub fn autocomplete(
 
     // 4. Top Domains
     for (domain, label) in TOP_DOMAINS {
-        if let Some(s) = fuzzy_score(trimmed, domain).or_else(|| fuzzy_score(trimmed, label)) {
+        if let Some(s) = fuzzy_score_prelowered(&q_lower, domain, &mut scratch)
+            .or_else(|| fuzzy_score_prelowered(&q_lower, label, &mut scratch))
+        {
             let url = format!("https://{domain}");
             items.push(AutocompleteItem {
                 kind: AutocompleteKind::TopDomain,

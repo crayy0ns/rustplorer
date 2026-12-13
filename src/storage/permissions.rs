@@ -30,7 +30,7 @@ impl Database {
         if host.trim().is_empty() {
             return Ok(SitePermissions::default());
         }
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT host, zoom_level, shield_whitelisted, https_exception, COALESCE(force_dark, 0)
              FROM site_permissions WHERE host = ?1",
         )?;
@@ -57,14 +57,14 @@ impl Database {
         }
         let now = Utc::now().timestamp();
         let clamped = zoom_level.clamp(0.3, 3.0);
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO site_permissions (host, zoom_level, shield_whitelisted, https_exception, updated_at)
              VALUES (?1, ?2, 0, 0, ?3)
              ON CONFLICT(host) DO UPDATE SET
                zoom_level = excluded.zoom_level,
                updated_at = excluded.updated_at",
-            params![host, clamped, now],
         )?;
+        stmt.execute(params![host, clamped, now])?;
         Ok(())
     }
 
@@ -73,14 +73,14 @@ impl Database {
             return Ok(());
         }
         let now = Utc::now().timestamp();
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO site_permissions (host, zoom_level, shield_whitelisted, https_exception, updated_at)
              VALUES (?1, 1.0, ?2, 0, ?3)
              ON CONFLICT(host) DO UPDATE SET
                shield_whitelisted = excluded.shield_whitelisted,
                updated_at = excluded.updated_at",
-            params![host, if whitelisted { 1 } else { 0 }, now],
         )?;
+        stmt.execute(params![host, if whitelisted { 1 } else { 0 }, now])?;
         Ok(())
     }
 
@@ -89,14 +89,14 @@ impl Database {
             return Ok(());
         }
         let now = Utc::now().timestamp();
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO site_permissions (host, zoom_level, shield_whitelisted, https_exception, updated_at)
              VALUES (?1, 1.0, 0, ?2, ?3)
              ON CONFLICT(host) DO UPDATE SET
                https_exception = excluded.https_exception,
                updated_at = excluded.updated_at",
-            params![host, if allowed { 1 } else { 0 }, now],
         )?;
+        stmt.execute(params![host, if allowed { 1 } else { 0 }, now])?;
         Ok(())
     }
 
@@ -105,21 +105,21 @@ impl Database {
             return Ok(());
         }
         let now = Utc::now().timestamp();
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO site_permissions (host, zoom_level, shield_whitelisted, https_exception, force_dark, updated_at)
              VALUES (?1, 1.0, 0, 0, ?2, ?3)
              ON CONFLICT(host) DO UPDATE SET
                force_dark = excluded.force_dark,
                updated_at = excluded.updated_at",
-            params![host, if enabled { 1 } else { 0 }, now],
         )?;
+        stmt.execute(params![host, if enabled { 1 } else { 0 }, now])?;
         Ok(())
     }
 
     pub fn list_whitelisted_hosts(&self) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT host FROM site_permissions WHERE shield_whitelisted = 1")?;
+            .prepare_cached("SELECT host FROM site_permissions WHERE shield_whitelisted = 1")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut hosts = Vec::new();
         for row in rows {
@@ -131,7 +131,7 @@ impl Database {
     pub fn list_https_exceptions(&self) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT host FROM site_permissions WHERE https_exception = 1")?;
+            .prepare_cached("SELECT host FROM site_permissions WHERE https_exception = 1")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut hosts = Vec::new();
         for row in rows {

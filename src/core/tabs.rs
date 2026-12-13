@@ -390,6 +390,16 @@ impl TabManager {
         max_loaded: usize,
         loaded_ids: &HashSet<String>,
     ) -> Vec<TabId> {
+        self.lru_eviction_candidates_excluding(max_loaded, loaded_ids, None)
+    }
+
+    /// Returns oldest loaded background tab IDs to evict, excluding `protected_id` (e.g. Split View partner).
+    pub fn lru_eviction_candidates_excluding(
+        &self,
+        max_loaded: usize,
+        loaded_ids: &HashSet<String>,
+        protected_id: Option<&str>,
+    ) -> Vec<TabId> {
         if max_loaded == 0 || loaded_ids.len() <= max_loaded {
             return Vec::new();
         }
@@ -400,6 +410,7 @@ impl TabManager {
             .filter(|t| {
                 loaded_ids.contains(&t.id)
                     && Some(&t.id) != self.active_tab_id.as_ref()
+                    && protected_id != Some(t.id.as_str())
                     && !t.is_sleeping
                     && !t.is_pinned
                     && !(t.is_audio_playing && !t.is_muted)

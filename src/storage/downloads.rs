@@ -50,7 +50,7 @@ pub struct DownloadRecord {
 
 impl Database {
     pub fn insert_download(&self, record: &DownloadRecord) -> Result<()> {
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO downloads (id, url, filename, path, total_bytes, received_bytes, status, started_at, completed_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET
@@ -59,18 +59,18 @@ impl Database {
                received_bytes = excluded.received_bytes,
                status = excluded.status,
                completed_at = excluded.completed_at",
-            params![
-                record.id,
-                record.url,
-                record.filename,
-                record.path,
-                record.total_bytes as i64,
-                record.received_bytes as i64,
-                record.status.as_str(),
-                record.started_at,
-                record.completed_at,
-            ],
         )?;
+        stmt.execute(params![
+            record.id,
+            record.url,
+            record.filename,
+            record.path,
+            record.total_bytes as i64,
+            record.received_bytes as i64,
+            record.status.as_str(),
+            record.started_at,
+            record.completed_at,
+        ])?;
         Ok(())
     }
 
@@ -88,26 +88,26 @@ impl Database {
             DownloadStatus::InProgress => None,
         };
 
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "UPDATE downloads
              SET received_bytes = ?1,
                  total_bytes = CASE WHEN ?2 > 0 THEN ?2 ELSE total_bytes END,
                  status = ?3,
                  completed_at = COALESCE(?4, completed_at)
              WHERE id = ?5",
-            params![
-                received_bytes as i64,
-                total_bytes as i64,
-                status.as_str(),
-                completed_at,
-                id
-            ],
         )?;
+        stmt.execute(params![
+            received_bytes as i64,
+            total_bytes as i64,
+            status.as_str(),
+            completed_at,
+            id
+        ])?;
         Ok(())
     }
 
     pub fn list_downloads(&self) -> Result<Vec<DownloadRecord>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, url, filename, path, total_bytes, received_bytes, status, started_at, completed_at
              FROM downloads
              ORDER BY started_at DESC",
@@ -138,17 +138,19 @@ impl Database {
     }
 
     pub fn delete_download(&self, id: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM downloads WHERE id = ?1", params![id])?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM downloads WHERE id = ?1")?;
+        stmt.execute(params![id])?;
         Ok(())
     }
 
     pub fn clear_downloads_range(&self, range: ClearTimeRange) -> Result<usize> {
         let cutoff = range.cutoff_timestamp();
-        let deleted = self.conn.execute(
-            "DELETE FROM downloads WHERE started_at >= ?1",
-            params![cutoff],
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM downloads WHERE started_at >= ?1")?;
+        let deleted = stmt.execute(params![cutoff])?;
         Ok(deleted)
     }
 }

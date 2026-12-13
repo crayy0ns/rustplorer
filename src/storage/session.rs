@@ -33,11 +33,11 @@ pub struct SessionSnapshot {
 impl Database {
     /// Marks whether the previous run exited cleanly (`clean_exit = "1"` or `"0"`).
     pub fn set_clean_exit(&self, clean: bool) -> Result<()> {
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO app_meta (key, value) VALUES ('clean_exit', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![if clean { "1" } else { "0" }],
         )?;
+        stmt.execute(params![if clean { "1" } else { "0" }])?;
         Ok(())
     }
 
@@ -45,7 +45,7 @@ impl Database {
     pub fn was_unclean_exit(&self) -> Result<bool> {
         let mut stmt = self
             .conn
-            .prepare("SELECT value FROM app_meta WHERE key = 'clean_exit'")?;
+            .prepare_cached("SELECT value FROM app_meta WHERE key = 'clean_exit'")?;
         let mut rows = stmt.query([])?;
         if let Some(row) = rows.next()? {
             let val: String = row.get(0)?;
@@ -65,18 +65,22 @@ impl Database {
         tx.execute("DELETE FROM session_tabs", [])?;
         tx.execute("DELETE FROM session_groups", [])?;
 
-        for grp in groups {
-            tx.execute(
+        {
+            let mut grp_stmt = tx.prepare_cached(
                 "INSERT INTO session_groups (id, name, color) VALUES (?1, ?2, ?3)",
-                params![grp.id, grp.name, grp.color],
             )?;
+            for grp in groups {
+                grp_stmt.execute(params![grp.id, grp.name, grp.color])?;
+            }
         }
 
-        for tab in tabs {
-            tx.execute(
+        {
+            let mut tab_stmt = tx.prepare_cached(
                 "INSERT INTO session_tabs (window_idx, tab_order, url, title, favicon, pinned, group_id, is_sleeping, active)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
+            )?;
+            for tab in tabs {
+                tab_stmt.execute(params![
                     tab.window_idx as i64,
                     tab.tab_order as i64,
                     tab.url,
@@ -86,8 +90,8 @@ impl Database {
                     tab.group_id,
                     if tab.is_sleeping { 1 } else { 0 },
                     if tab.active { 1 } else { 0 },
-                ],
-            )?;
+                ])?;
+            }
         }
 
         tx.commit()?;
@@ -99,7 +103,7 @@ impl Database {
 
         let mut grp_stmt = self
             .conn
-            .prepare("SELECT id, name, color FROM session_groups")?;
+            .prepare_cached("SELECT id, name, color FROM session_groups")?;
         let grp_rows = grp_stmt.query_map([], |row| {
             Ok(SessionGroupRecord {
                 id: row.get(0)?,
@@ -112,7 +116,7 @@ impl Database {
             groups.push(grp?);
         }
 
-        let mut tab_stmt = self.conn.prepare(
+        let mut tab_stmt = self.conn.prepare_cached(
             "SELECT window_idx, tab_order, url, title, favicon, pinned, group_id, is_sleeping, active
              FROM session_tabs
              ORDER BY window_idx ASC, tab_order ASC",

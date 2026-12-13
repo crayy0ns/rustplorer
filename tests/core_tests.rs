@@ -1,4 +1,5 @@
 use chrono::{Duration, Utc};
+use rustplorer::browser::download_manager::{merge_download_records, DownloadManager};
 use rustplorer::config::{AppConfig, ThemeMode};
 use rustplorer::core::adblock::{strip_tracking_params, AdBlocker};
 use rustplorer::core::memory::measure_browser_memory;
@@ -13,7 +14,9 @@ use rustplorer::storage::db::Database;
 use rustplorer::storage::downloads::{DownloadRecord, DownloadStatus};
 use rustplorer::storage::history::ClearTimeRange;
 use rustplorer::storage::session::{SessionGroupRecord, SessionTabRecord};
+use rustplorer::storage::StorageService;
 use std::collections::HashSet;
+use std::sync::{mpsc, Arc};
 use tempfile::TempDir;
 
 #[test]
@@ -612,4 +615,158 @@ fn test_tab_index_mute_and_copy_clean_url_shortcuts() {
         &ChromeCommand::PageFullscreen { active: true },
         false
     ));
+}
+
+#[test]
+fn test_adblocker_cached_json_and_zero_alloc_domain_matching() {
+    let mut blocker = AdBlocker::new();
+    blocker.parse_rules("||ads.custom.test^\n@@||ok.ads.custom.test^");
+
+    let json_domains: Vec<String> = serde_json::from_str(blocker.blocked_domains_json()).unwrap();
+    assert_eq!(json_domains, blocker.blocked_domains_list());
+    assert!(json_domains.contains(&"ads.custom.test".to_string()));
+
+    // Deep subdomain match & exception domain match
+    assert!(blocker.should_block(
+        "https://cdn.sub.ads.custom.test/track.js",
+        "news.example.org",
+        false
+    ));
+    assert!(!blocker.should_block(
+        "https://ok.ads.custom.test/safe.js",
+        "news.example.org",
+        false
+    ));
+    // Same-site subdomain is not blocked by domain rules
+    assert!(!blocker.should_block(
+        "https://ads.custom.test/firstparty.js",
+        "custom.test",
+        false
+    ));
+    // Non-tracking URLs are returned intact
+    assert_eq!(
+        strip_tracking_params("https://example.com/search?q=rust+lang&page=2"),
+        "https://example.com/search?q=rust+lang&page=2"
+    );
+}
+
+#[test]
+fn test_lru_eviction_respects_protected_split_partner() {
+    let defaults = AppConfig::default().tabs.default_groups;
+    let mut tm = TabManager::new(&defaults);
+    let split_partner = tm.open_tab("https://split.example".into(), None, false);
+    let bg_old = tm.open_tab("https://old.example".into(), None, false);
+    let active = tm.open_tab("https://active.example".into(), None, true);
+
+    tm.get_tab_mut(&split_partner).unwrap().last_active = Utc::now() - Duration::minutes(30);
+    tm.get_tab_mut(&bg_old).unwrap().last_active = Utc::now() - Duration::minutes(10);
+
+    let loaded: HashSet<String> = [split_partner.clone(), bg_old.clone(), active.clone()]
+        .into_iter()
+        .collect();
+
+    // Max 2 loaded tabs with split_partner protected -> must skip split_partner and evict bg_old
+    let evict = tm.lru_eviction_candidates_excluding(2, &loaded, Some(&split_partner));
+    assert_eq!(evict, vec![bg_old]);
+}
+
+#[test]
+fn test_storage_persistent_query_worker_and_async_session_checkpoint() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("perf_test.db");
+    let handle = StorageService::start(db_path.clone()).unwrap();
+    let svc = handle.service.clone();
+
+    svc.upsert_bookmark(
+        "Docs".into(),
+        "https://docs.rs".into(),
+        "Bookmarks Toolbar".into(),
+        "rust".into(),
+    )
+    .unwrap();
+    svc.record_history_fire_and_forget(
+        "https://docs.rs".into(),
+        "Docs.rs".into(),
+        "".into(),
+    );
+
+    let (tx, rx) = mpsc::channel();
+    svc.spawn_query(
+        |s| {
+            let bms = s.list_bookmarks(None, None)?;
+            let hist = s.list_history(None, 10)?;
+            Ok((bms.len(), hist.len()))
+        },
+        move |res| {
+            let _ = tx.send(res.unwrap());
+        },
+    );
+    assert_eq!(rx.recv().unwrap(), (1, 1));
+
+    // Async fire-and-forget session checkpoint must be durable across clean shutdown
+    svc.save_session_fire_and_forget(
+        vec![SessionGroupRecord {
+            id: "dev".into(),
+            name: "Dev".into(),
+            color: "#a855f7".into(),
+        }],
+        vec![SessionTabRecord {
+            window_idx: 0,
+            tab_order: 0,
+            url: "https://docs.rs".into(),
+            title: "Docs.rs".into(),
+            favicon: String::new(),
+            pinned: false,
+            group_id: Some("dev".into()),
+            is_sleeping: false,
+            active: true,
+        }],
+    );
+    svc.set_clean_exit(true).unwrap();
+    handle.shutdown();
+
+    let reopened = Database::open(&db_path).unwrap();
+    let snap = reopened.load_session().unwrap();
+    assert!(!snap.was_unclean_exit);
+    assert_eq!(snap.groups.len(), 1);
+    assert_eq!(snap.tabs.len(), 1);
+    assert_eq!(snap.tabs[0].url, "https://docs.rs");
+}
+
+#[test]
+fn test_history_delete_by_day_and_download_manager_pruning() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("dl_test.db");
+    let handle = StorageService::start(db_path.clone()).unwrap();
+    let svc = handle.service.clone();
+
+    // Indexed delete_history_by_day
+    svc.record_history_fire_and_forget("https://a.example".into(), "A".into(), "".into());
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    assert_eq!(svc.list_history(None, 10).unwrap().len(), 1);
+    let db_direct = Database::open(&db_path).unwrap();
+    assert_eq!(db_direct.delete_history_by_day("not-a-date").unwrap(), 0);
+    assert_eq!(db_direct.delete_history_by_day(&today).unwrap(), 1);
+    assert!(db_direct.list_history(None, 10).unwrap().is_empty());
+
+    // DownloadManager active tracking, live merge, and finished pruning
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut dm = DownloadManager::new(svc.clone(), rt.handle().clone(), Arc::new(|| {}));
+    let dest = dir.path().join("sample.bin");
+    std::fs::write(&dest, b"hello world").unwrap();
+    dm.register_webview_download("https://example.com/sample.bin".into(), dest.clone(), false);
+    assert_eq!(dm.active_count(), 1);
+
+    let merged_live = merge_download_records(Vec::new(), dm.active_records_snapshot());
+    assert_eq!(merged_live.len(), 1);
+    assert_eq!(merged_live[0].status, DownloadStatus::InProgress);
+
+    dm.complete_webview_download("https://example.com/sample.bin", Some(dest), true);
+    assert_eq!(dm.active_count(), 0);
+    assert!(dm.active_records_snapshot().is_empty());
+
+    handle.shutdown();
 }

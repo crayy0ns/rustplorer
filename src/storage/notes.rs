@@ -19,7 +19,7 @@ impl Database {
         let mut notes = Vec::new();
         if let Some(needle) = q {
             let pattern = format!("%{}%", needle.to_ascii_lowercase());
-            let mut stmt = self.conn.prepare(
+            let mut stmt = self.conn.prepare_cached(
                 "SELECT id, title, content, source_url, updated_at
                  FROM quick_notes
                  WHERE lower(title) LIKE ?1 OR lower(content) LIKE ?1 OR lower(source_url) LIKE ?1
@@ -39,7 +39,7 @@ impl Database {
                 notes.push(r?);
             }
         } else {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = self.conn.prepare_cached(
                 "SELECT id, title, content, source_url, updated_at
                  FROM quick_notes
                  ORDER BY updated_at DESC, id DESC
@@ -75,25 +75,26 @@ impl Database {
             title.trim()
         };
         if let Some(nid) = id {
-            let updated = self.conn.execute(
+            let mut upd_stmt = self.conn.prepare_cached(
                 "UPDATE quick_notes SET title = ?1, content = ?2, source_url = ?3, updated_at = ?4 WHERE id = ?5",
-                params![clean_title, content, source_url.trim(), now, nid],
             )?;
+            let updated = upd_stmt.execute(params![clean_title, content, source_url.trim(), now, nid])?;
             if updated > 0 {
                 return Ok(nid);
             }
         }
-        self.conn.execute(
+        let mut ins_stmt = self.conn.prepare_cached(
             "INSERT INTO quick_notes (title, content, source_url, updated_at) VALUES (?1, ?2, ?3, ?4)",
-            params![clean_title, content, source_url.trim(), now],
         )?;
+        ins_stmt.execute(params![clean_title, content, source_url.trim(), now])?;
         Ok(self.conn.last_insert_rowid())
     }
 
     pub fn delete_note(&self, id: i64) -> Result<usize> {
-        let count = self
+        let mut stmt = self
             .conn
-            .execute("DELETE FROM quick_notes WHERE id = ?1", params![id])?;
+            .prepare_cached("DELETE FROM quick_notes WHERE id = ?1")?;
+        let count = stmt.execute(params![id])?;
         Ok(count)
     }
 }

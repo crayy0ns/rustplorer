@@ -5,7 +5,7 @@ pub mod webview_host;
 pub mod window;
 
 use crate::browser::download_manager::{
-    open_downloaded_file, show_downloaded_in_folder, DownloadManager,
+    merge_download_records, open_downloaded_file, show_downloaded_in_folder, DownloadManager,
 };
 use crate::browser::events::AppEvent;
 use crate::browser::protocol::protocol_to_display_about;
@@ -32,7 +32,9 @@ use crate::storage::history::ClearTimeRange;
 use crate::storage::session::{SessionGroupRecord, SessionTabRecord};
 use crate::storage::{StorageHandle, StorageService};
 use chrono::Utc;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -113,6 +115,7 @@ pub fn run_browser() -> Result<()> {
     let cached_bookmarked_urls: HashSet<String> =
         all_bookmarks.into_iter().map(|b| b.url).collect();
 
+    let shortcut_map = ShortcutMap::from_config(&initial_config.shortcuts);
     let config = Arc::new(RwLock::new(initial_config));
     let mut app = BrowserApp {
         paths,
@@ -123,8 +126,12 @@ pub fn run_browser() -> Result<()> {
         downloads,
         windows: HashMap::new(),
         modifiers: HashMap::new(),
+        shortcut_map,
         cached_toolbar_bookmarks,
         cached_bookmarked_urls,
+        bookmarks_version: 1,
+        last_session_hash: None,
+        last_adblock_sync: HashMap::new(),
         last_shortcut: None,
         should_exit: false,
         user_chrome_css,
@@ -135,6 +142,16 @@ pub fn run_browser() -> Result<()> {
 
     // Check crash recovery & restore session on startup
     app.startup_restore(&event_loop)?;
+
+    // Measure initial browser memory off the UI thread so first paint is never blocked
+    let proxy_mem = proxy.clone();
+    std::thread::spawn(move || {
+        let stats = measure_browser_memory();
+        let _ = proxy_mem.send_event(AppEvent::MemoryStatsUpdated {
+            total_mb: stats.total_mb,
+            process_count: stats.process_count,
+        });
+    });
 
     // Spawn 20s background hibernation, RAM trim, & session checkpoint ticker
     let proxy_tick = proxy.clone();
@@ -163,8 +180,12 @@ struct BrowserApp {
     downloads: DownloadManager,
     windows: HashMap<WindowId, BrowserWindow>,
     modifiers: HashMap<WindowId, ModifiersState>,
+    shortcut_map: ShortcutMap,
     cached_toolbar_bookmarks: Vec<Bookmark>,
     cached_bookmarked_urls: HashSet<String>,
+    bookmarks_version: u64,
+    last_session_hash: Option<u64>,
+    last_adblock_sync: HashMap<WindowId, Instant>,
     last_shortcut: Option<(ShortcutAction, Instant)>,
     should_exit: bool,
     user_chrome_css: Arc<String>,
@@ -266,6 +287,9 @@ impl BrowserApp {
                                 &self.user_content_css,
                                 self.proxy.clone(),
                             ) {
+                                let is_active = win.tabs.active_tab_id.as_deref() == Some(&tab.id);
+                                let _ = wv.zoom(tab.zoom_level);
+                                crate::browser::webview_host::set_webview_low_memory(&wv, !is_active);
                                 win.tab_webviews.insert(tab.id, wv);
                             }
                         }
@@ -369,27 +393,39 @@ impl BrowserApp {
                     if !focused {
                         for win in self.windows.values_mut() {
                             if win.is_menu_popup_id(window_id) && !win.menu_popup_within_grace() {
-                                win.close_menu_popup();
+                                win.close_menu_popup_from_blur();
                                 break;
                             }
                         }
                     } else if let Some(win) = self.windows.get_mut(&window_id) {
                         if !win.menu_popup_within_grace() {
-                            win.close_menu_popup();
+                            win.close_menu_popup_from_blur();
                         }
                     }
                 }
                 WindowEvent::Resized(size) => {
                     let minimized = size.width == 0 || size.height == 0;
+                    let mut entered_minimized = false;
+                    let mut need_sync = false;
                     if let Some(win) = self.windows.get_mut(&window_id) {
-                        win.close_menu_popup();
-                        win.set_window_minimized_memory(minimized);
+                        if win.menu_popup.is_some() {
+                            win.close_menu_popup();
+                        }
+                        let was_minimized = win.is_minimized;
+                        if minimized != was_minimized {
+                            win.set_window_minimized_memory(minimized);
+                            entered_minimized = minimized;
+                        }
                         if !minimized {
-                            let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                            let is_max = win.window.is_maximized();
+                            let max_changed = is_max != win.last_maximized;
+                            win.last_maximized = is_max;
+                            let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                             win.relayout(&cfg);
+                            need_sync = was_minimized || max_changed;
                         }
                     }
-                    if minimized {
+                    if entered_minimized {
                         let proxy = self.proxy.clone();
                         std::thread::spawn(move || {
                             let stats = trim_browser_memory();
@@ -398,13 +434,15 @@ impl BrowserApp {
                                 process_count: stats.process_count,
                             });
                         });
-                    } else {
+                    } else if need_sync {
                         self.sync_window(window_id);
                     }
                 }
                 WindowEvent::ScaleFactorChanged { .. } => {
-                    if let Some(win) = self.windows.get(&window_id) {
-                        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.last_chrome_size = None;
+                        win.tab_view_states.clear();
+                        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                         win.relayout(&cfg);
                     }
                     self.sync_window(window_id);
@@ -416,11 +454,7 @@ impl BrowserApp {
                     if key_ev.state == ElementState::Pressed && !key_ev.repeat =>
                 {
                     let mods = self.modifiers.get(&window_id).copied().unwrap_or_default();
-                    let map = {
-                        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
-                        ShortcutMap::from_config(&cfg.shortcuts)
-                    };
-                    if let Some(action) = map.match_tao(mods, key_ev.physical_key) {
+                    if let Some(action) = self.shortcut_map.match_tao(mods, key_ev.physical_key) {
                         self.execute_shortcut(window_id, action, target);
                     }
                 }
@@ -448,6 +482,7 @@ impl BrowserApp {
         }
         self.windows.remove(&window_id);
         self.modifiers.remove(&window_id);
+        self.last_adblock_sync.remove(&window_id);
         if self.windows.is_empty() {
             // Allow WebView2 child controllers to flush cookies/storage SQLite journals before exit
             std::thread::sleep(std::time::Duration::from_millis(280));
@@ -537,14 +572,19 @@ impl BrowserApp {
                 let is_finished = matches!(event, PageLoadEvent::Finished);
                 let mut host_to_restore = None;
                 let mut record_visit: Option<(String, String, String)> = None;
+                let mut is_active_or_split = false;
+                let mut url_changed = false;
 
                 if let Some(win) = self.windows.get_mut(&window_id) {
+                    is_active_or_split = win.tabs.active_tab_id.as_deref() == Some(tab_id.as_str())
+                        || win.split_tab_id.as_deref() == Some(tab_id.as_str());
                     if let Some(tab) = win.tabs.get_tab_mut(&tab_id) {
                         tab.is_loading = !is_finished;
                         if display_url != tab.url
                             && !display_url.is_empty()
                             && !(display_url == "about:blank" && tab.url != "about:blank")
                         {
+                            url_changed = true;
                             tab.url = display_url.clone();
                             tab.is_https = display_url.starts_with("https://")
                                 || display_url.starts_with("about:")
@@ -602,8 +642,12 @@ impl BrowserApp {
                     );
                 }
 
-                self.refresh_bookmarks_cache(window_id);
-                self.sync_window(window_id);
+                if url_changed {
+                    self.refresh_bookmarks_cache(window_id);
+                }
+                if is_active_or_split || url_changed || is_finished {
+                    self.sync_window(window_id);
+                }
             }
             AppEvent::NewWindowReq { window_id, url } => {
                 let clean_url = strip_tracking_params(&url);
@@ -668,38 +712,64 @@ impl BrowserApp {
                 self.sync_window(window_id);
             }
             AppEvent::DownloadsUpdated => {
+                self.downloads.prune_finished();
+                let active_count = self.downloads.active_count();
                 let wids: Vec<WindowId> = self.windows.keys().copied().collect();
                 for &wid in &wids {
-                    self.sync_window(wid);
+                    let count_changed = self
+                        .windows
+                        .get(&wid)
+                        .is_some_and(|w| w.last_synced_downloads_count != active_count);
+                    if count_changed {
+                        self.sync_window(wid);
+                    }
                 }
-                let proxy = self.proxy.clone();
-                self.storage.spawn_query(
-                    |svc| svc.list_downloads(),
-                    move |res| {
-                        if let Ok(persisted) = res {
-                            for wid in wids {
-                                let _ = proxy.send_event(AppEvent::PushHostEvent {
-                                    window_id: wid,
-                                    tab_id: None,
-                                    event: Box::new(HostEvent::DownloadsData {
-                                        downloads: persisted.clone(),
-                                    }),
-                                });
+                let download_page_wids: Vec<WindowId> = self
+                    .windows
+                    .iter()
+                    .filter(|(_, w)| {
+                        w.tabs.tabs.iter().any(|t| {
+                            !t.is_sleeping
+                                && (t.url.starts_with("about:downloads")
+                                    || t.url.starts_with("rustplorer://about/downloads"))
+                        })
+                    })
+                    .map(|(&wid, _)| wid)
+                    .collect();
+                if !download_page_wids.is_empty() {
+                    let active_snap = self.downloads.active_records_snapshot();
+                    let proxy = self.proxy.clone();
+                    self.storage.spawn_query(
+                        |svc| svc.list_downloads(),
+                        move |res| {
+                            if let Ok(persisted) = res {
+                                let merged = merge_download_records(persisted, active_snap);
+                                for wid in download_page_wids {
+                                    let _ = proxy.send_event(AppEvent::PushHostEvent {
+                                        window_id: wid,
+                                        tab_id: None,
+                                        event: Box::new(HostEvent::DownloadsData {
+                                            downloads: merged.clone(),
+                                        }),
+                                    });
+                                }
                             }
-                        }
-                    },
-                );
+                        },
+                    );
+                }
             }
             AppEvent::PushHostEvent {
                 window_id,
                 tab_id,
                 event,
             } => {
-                if let Some(win) = self.windows.get(&window_id) {
+                let is_config_update = matches!(*event, HostEvent::ConfigData { .. });
+                if let Some(win) = self.windows.get_mut(&window_id) {
                     if let HostEvent::ConfigData { ref config } = *event {
-                        // Sync AppConfig & NavPolicy if saved from internal page
+                        // Sync AppConfig, ShortcutMap & NavPolicy if saved from internal page
                         let mut cfg_guard = self.config.write().unwrap_or_else(|e| e.into_inner());
                         *cfg_guard = config.clone();
+                        self.shortcut_map = ShortcutMap::from_config(&config.shortcuts);
                         let mut pol = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
                         pol.adblock_enabled = config.privacy.adblock_enabled;
                         pol.https_only = config.privacy.https_only;
@@ -713,9 +783,11 @@ impl BrowserApp {
                     }
                     win.push_host_event(tab_id.as_deref(), &event);
                 }
-                let wids: Vec<WindowId> = self.windows.keys().copied().collect();
-                for &wid in &wids {
-                    self.sync_window(wid);
+                if is_config_update {
+                    let wids: Vec<WindowId> = self.windows.keys().copied().collect();
+                    for &wid in &wids {
+                        self.sync_window(wid);
+                    }
                 }
             }
             AppEvent::HibernationTick => {
@@ -731,19 +803,26 @@ impl BrowserApp {
                     let now = Utc::now();
                     let wids: Vec<WindowId> = self.windows.keys().copied().collect();
                     for wid in wids {
-                        if let Some(win) = self.windows.get_mut(&wid) {
+                        let slept_any = if let Some(win) = self.windows.get_mut(&wid) {
                             let candidates = win.tabs.hibernation_candidates(timeout_mins, now);
-                            if !candidates.is_empty() {
+                            if candidates.is_empty() {
+                                false
+                            } else {
                                 for cid in candidates {
                                     win.sleep_tab(&cid);
                                 }
+                                true
                             }
+                        } else {
+                            false
+                        };
+                        if slept_any {
+                            self.sync_window(wid);
                         }
-                        self.sync_window(wid);
                     }
                 }
                 self.storage.shrink_memory_fire_and_forget();
-                self.persist_session();
+                self.persist_session_if_dirty_async();
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     let stats = if aggressive_trim {
@@ -760,7 +839,7 @@ impl BrowserApp {
             AppEvent::PageFullscreen { window_id, active } => {
                 let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
                 if let Some(win) = self.windows.get_mut(&window_id) {
-                    win.set_fullscreen(active, &cfg);
+                    win.set_page_fullscreen(active, &cfg);
                 }
                 self.sync_window(window_id);
             }
@@ -770,11 +849,18 @@ impl BrowserApp {
             } => {
                 let wids: Vec<WindowId> = self.windows.keys().copied().collect();
                 for wid in wids {
-                    if let Some(win) = self.windows.get_mut(&wid) {
+                    let changed = if let Some(win) = self.windows.get_mut(&wid) {
+                        let diff =
+                            win.live_ram_mb != total_mb || win.live_process_count != process_count;
                         win.live_ram_mb = total_mb;
                         win.live_process_count = process_count;
+                        diff
+                    } else {
+                        false
+                    };
+                    if changed {
+                        self.sync_window(wid);
                     }
-                    self.sync_window(wid);
                 }
             }
             AppEvent::HttpsBlocked {
@@ -802,12 +888,26 @@ impl BrowserApp {
                 self.sync_window(window_id);
             }
             AppEvent::AdBlocked { window_id, tab_id } => {
+                let mut should_sync = false;
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     if let Some(tab) = win.tabs.get_tab_mut(&tab_id) {
                         tab.blocked_count += 1;
                     }
+                    if win.tabs.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+                        let now = Instant::now();
+                        let elapsed_ok = self
+                            .last_adblock_sync
+                            .get(&window_id)
+                            .is_none_or(|t| now.duration_since(*t) >= Duration::from_millis(250));
+                        if elapsed_ok {
+                            self.last_adblock_sync.insert(window_id, now);
+                            should_sync = true;
+                        }
+                    }
                 }
-                self.sync_window(window_id);
+                if should_sync {
+                    self.sync_window(window_id);
+                }
             }
             AppEvent::ApplyTabZoom {
                 window_id,
@@ -831,6 +931,48 @@ impl BrowserApp {
                 }
                 self.sync_window(window_id);
             }
+            AppEvent::BookmarksReloaded {
+                window_id,
+                bookmarks,
+                folders,
+                push_to_page,
+            } => {
+                self.update_bookmarks_cache_from(&bookmarks);
+                let wids: Vec<WindowId> = self.windows.keys().copied().collect();
+                for wid in wids {
+                    self.refresh_bookmarks_cache(wid);
+                    self.sync_window(wid);
+                }
+                if push_to_page {
+                    if let Some(win) = self.windows.get(&window_id) {
+                        win.push_host_event(
+                            None,
+                            &HostEvent::BookmarksData { bookmarks, folders },
+                        );
+                    }
+                }
+            }
+            AppEvent::RetryDownloadReady {
+                window_id,
+                id,
+                url,
+            } => {
+                let dl_dir = PathBuf::from(
+                    &self
+                        .config
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .downloads
+                        .directory,
+                );
+                let is_priv = self
+                    .windows
+                    .get(&window_id)
+                    .map(|w| w.is_private)
+                    .unwrap_or(false);
+                self.downloads
+                    .start_managed_download(url, dl_dir, Some(id), is_priv);
+            }
         }
     }
 
@@ -843,6 +985,7 @@ impl BrowserApp {
     ) {
         // First delegate internal `about:` page commands if handled there
         {
+            let is_config_mutation = matches!(cmd, ChromeCommand::SaveConfig { .. });
             let proxy = self.proxy.clone();
             let mut cfg_guard = self.config.write().unwrap_or_else(|e| e.into_inner());
             let config_path = self.paths.config_file.clone();
@@ -867,16 +1010,19 @@ impl BrowserApp {
                 false
             };
             if handled {
-                let mut pol = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
-                pol.adblock_enabled = cfg_guard.privacy.adblock_enabled;
-                pol.https_only = cfg_guard.privacy.https_only;
-                pol.downloads_dir = PathBuf::from(&cfg_guard.downloads.directory);
-                drop(pol);
-                if let Some(win) = self.windows.get(&window_id) {
-                    win.relayout(&cfg_guard);
+                if is_config_mutation {
+                    self.shortcut_map = ShortcutMap::from_config(&cfg_guard.shortcuts);
+                    let mut pol = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
+                    pol.adblock_enabled = cfg_guard.privacy.adblock_enabled;
+                    pol.https_only = cfg_guard.privacy.https_only;
+                    pol.downloads_dir = PathBuf::from(&cfg_guard.downloads.directory);
+                    drop(pol);
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.relayout(&cfg_guard);
+                    }
+                    drop(cfg_guard);
+                    self.sync_window(window_id);
                 }
-                drop(cfg_guard);
-                self.sync_window(window_id);
                 return;
             }
         }
@@ -906,15 +1052,21 @@ impl BrowserApp {
                 self.sync_window(window_id);
             }
             ChromeCommand::ToggleAppMenu => {
-                let had_popup = self
+                let (had_popup, closed_by_blur) = self
                     .windows
                     .get(&window_id)
-                    .is_some_and(|w| w.menu_popup.is_some());
+                    .map(|w| {
+                        (
+                            w.menu_popup.is_some(),
+                            w.menu_popup_recently_closed_by_blur(),
+                        )
+                    })
+                    .unwrap_or((false, false));
                 if had_popup {
                     if let Some(win) = self.windows.get_mut(&window_id) {
                         win.close_menu_popup();
                     }
-                } else {
+                } else if !closed_by_blur {
                     let cfg = self.config.clone();
                     let css = self.user_chrome_css.clone();
                     let proxy = self.proxy.clone();
@@ -1266,9 +1418,14 @@ impl BrowserApp {
                     if !win.is_private {
                         if let Some(tab) = win.tabs.get_tab(&tab_id).cloned() {
                             let is_active = win.tabs.active_tab_id.as_deref() == Some(&tab_id);
+                            let is_split = win.split_tab_id.as_deref() == Some(&tab_id);
                             win.tab_webviews.remove(&tab_id);
+                            win.tab_view_states.remove(&tab_id);
                             let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
                             let bounds = win.content_bounds(&cfg);
+                            let visible = (is_active || is_split)
+                                && !win.overlay.modal_open
+                                && !win.panic_active;
                             if let Ok(wv) = crate::browser::webview_host::build_tab_webview(
                                 &win.window,
                                 win.id,
@@ -1278,15 +1435,20 @@ impl BrowserApp {
                                 false,
                                 tab.is_muted,
                                 bounds,
-                                is_active && !win.overlay.modal_open && !win.panic_active,
+                                visible,
                                 &mut win.ctx_pool,
                                 self.config.clone(),
                                 self.nav_policy.clone(),
                                 &self.user_content_css,
                                 self.proxy.clone(),
                             ) {
+                                let _ = wv.zoom(tab.zoom_level);
+                                let low = !(is_active || is_split) || win.panic_active || win.is_minimized;
+                                crate::browser::webview_host::set_webview_low_memory(&wv, low);
                                 win.tab_webviews.insert(tab.id, wv);
                             }
+                            win.enforce_ram_budget(cfg.tabs.max_loaded_tabs);
+                            win.relayout(&cfg);
                         }
                     }
                 }
@@ -1482,7 +1644,16 @@ impl BrowserApp {
                             pol.whitelisted_hosts.remove(&clean);
                         }
                     }
-                    let _ = self.storage.set_shield_whitelisted(clean, new_state);
+                    let proxy = self.proxy.clone();
+                    self.storage.spawn_query(
+                        move |svc| svc.set_shield_whitelisted(clean, new_state),
+                        move |res| {
+                            if let Err(e) = res {
+                                warn!("Failed to persist shield whitelist: {e}");
+                            }
+                            let _ = proxy;
+                        },
+                    );
                     if let Some(win) = self.windows.get(&window_id) {
                         if let Some(wv) = win.active_webview() {
                             let _ = wv.reload();
@@ -1498,7 +1669,14 @@ impl BrowserApp {
                         let mut pol = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
                         pol.https_exceptions.insert(clean.clone());
                     }
-                    let _ = self.storage.set_https_exception(clean, true);
+                    self.storage.spawn_query(
+                        move |svc| svc.set_https_exception(clean, true),
+                        |res| {
+                            if let Err(e) = res {
+                                warn!("Failed to persist HTTPS exception: {e}");
+                            }
+                        },
+                    );
                 }
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.navigate_active(&url);
@@ -1512,11 +1690,23 @@ impl BrowserApp {
                 cache,
                 downloads,
             } => {
-                if history {
-                    let _ = self.storage.clear_history_range(range);
-                }
-                if downloads {
-                    let _ = self.storage.clear_downloads_range(range);
+                if history || downloads {
+                    self.storage.spawn_query(
+                        move |svc| {
+                            if history {
+                                let _ = svc.clear_history_range(range)?;
+                            }
+                            if downloads {
+                                let _ = svc.clear_downloads_range(range)?;
+                            }
+                            Ok(())
+                        },
+                        |res| {
+                            if let Err(e) = res {
+                                warn!("Failed to clear browsing data: {e}");
+                            }
+                        },
+                    );
                 }
                 if cookies || cache {
                     if let Some(win) = self.windows.get(&window_id) {
@@ -1555,29 +1745,57 @@ impl BrowserApp {
                 folder,
                 tags,
             } => {
-                let _ = self.storage.upsert_bookmark(title, url, folder, tags);
-                self.reload_bookmarks_cache();
-                self.refresh_bookmarks_cache(window_id);
-                self.sync_window(window_id);
-                self.push_bookmarks_to_window(window_id);
+                let proxy = self.proxy.clone();
+                self.storage.spawn_query(
+                    move |svc| {
+                        let _ = svc.upsert_bookmark(title, url, folder, tags)?;
+                        let bookmarks = svc.list_bookmarks(None, None)?;
+                        let folders = svc.list_bookmark_folders()?;
+                        Ok((bookmarks, folders))
+                    },
+                    move |res| {
+                        if let Ok((bookmarks, folders)) = res {
+                            let _ = proxy.send_event(AppEvent::BookmarksReloaded {
+                                window_id,
+                                bookmarks,
+                                folders,
+                                push_to_page: true,
+                            });
+                        }
+                    },
+                );
             }
             ChromeCommand::RemoveBookmark { url, id } => {
-                if let Some(bid) = id {
-                    let _ = self.storage.delete_bookmark(bid);
-                } else if let Some(u) = url {
-                    let _ = self.storage.delete_bookmark_by_url(u);
-                }
-                self.reload_bookmarks_cache();
-                self.refresh_bookmarks_cache(window_id);
-                self.sync_window(window_id);
-                self.push_bookmarks_to_window(window_id);
+                let proxy = self.proxy.clone();
+                self.storage.spawn_query(
+                    move |svc| {
+                        if let Some(bid) = id {
+                            svc.delete_bookmark(bid)?;
+                        } else if let Some(u) = url {
+                            svc.delete_bookmark_by_url(u)?;
+                        }
+                        let bookmarks = svc.list_bookmarks(None, None)?;
+                        let folders = svc.list_bookmark_folders()?;
+                        Ok((bookmarks, folders))
+                    },
+                    move |res| {
+                        if let Ok((bookmarks, folders)) = res {
+                            let _ = proxy.send_event(AppEvent::BookmarksReloaded {
+                                window_id,
+                                bookmarks,
+                                folders,
+                                push_to_page: true,
+                            });
+                        }
+                    },
+                );
             }
             ChromeCommand::ToggleBookmarksBar => {
                 {
                     let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
                     cfg.appearance.show_bookmarks_bar = !cfg.appearance.show_bookmarks_bar;
                     let _ = cfg.save(&self.paths.config_file);
-                    if let Some(win) = self.windows.get(&window_id) {
+                    if let Some(win) = self.windows.get_mut(&window_id) {
                         win.relayout(&cfg);
                     }
                 }
@@ -1612,56 +1830,73 @@ impl BrowserApp {
                     .add_filter("HTML Bookmarks", &["html", "htm"])
                     .pick_file()
                 {
-                    if let Ok(html) = std::fs::read_to_string(&path) {
-                        let count = self.storage.import_bookmarks_html(html).unwrap_or(0);
-                        self.reload_bookmarks_cache();
-                        self.refresh_bookmarks_cache(window_id);
-                        self.sync_window(window_id);
-                        self.push_bookmarks_to_window(window_id);
-                        if let Some(win) = self.windows.get(&window_id) {
-                            win.push_host_event(
-                                None,
-                                &HostEvent::Toast {
-                                    message: format!("Imported {count} bookmarks"),
-                                    kind: "success".into(),
-                                },
-                            );
-                        }
-                    }
+                    let proxy = self.proxy.clone();
+                    self.storage.spawn_query(
+                        move |svc| {
+                            let html = std::fs::read_to_string(&path)?;
+                            let count = svc.import_bookmarks_html(html)?;
+                            let bookmarks = svc.list_bookmarks(None, None)?;
+                            let folders = svc.list_bookmark_folders()?;
+                            Ok((count, bookmarks, folders))
+                        },
+                        move |res| {
+                            if let Ok((count, bookmarks, folders)) = res {
+                                let _ = proxy.send_event(AppEvent::BookmarksReloaded {
+                                    window_id,
+                                    bookmarks,
+                                    folders,
+                                    push_to_page: true,
+                                });
+                                let _ = proxy.send_event(AppEvent::PushHostEvent {
+                                    window_id,
+                                    tab_id: None,
+                                    event: Box::new(HostEvent::Toast {
+                                        message: format!("Imported {count} bookmarks"),
+                                        kind: "success".into(),
+                                    }),
+                                });
+                            }
+                        },
+                    );
                 }
             }
             ChromeCommand::ListDownloads => {
-                let persisted = self.storage.list_downloads().unwrap_or_default();
-                let merged = self.downloads.merge_with_persisted(persisted);
-                if let Some(win) = self.windows.get(&window_id) {
-                    win.push_host_event(
-                        source_tab_id.as_deref(),
-                        &HostEvent::DownloadsData { downloads: merged },
-                    );
-                }
+                let active_snap = self.downloads.active_records_snapshot();
+                let proxy = self.proxy.clone();
+                self.storage.spawn_query(
+                    |svc| svc.list_downloads(),
+                    move |res| {
+                        if let Ok(persisted) = res {
+                            let merged = merge_download_records(persisted, active_snap);
+                            let _ = proxy.send_event(AppEvent::PushHostEvent {
+                                window_id,
+                                tab_id: source_tab_id,
+                                event: Box::new(HostEvent::DownloadsData { downloads: merged }),
+                            });
+                        }
+                    },
+                );
             }
             ChromeCommand::CancelDownload { id } => {
                 self.downloads.cancel_download(&id);
             }
             ChromeCommand::RetryDownload { id } => {
-                let persisted = self.storage.list_downloads().unwrap_or_default();
-                if let Some(rec) = persisted.into_iter().find(|d| d.id == id) {
-                    let dl_dir = PathBuf::from(
-                        &self
-                            .config
-                            .read()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .downloads
-                            .directory,
-                    );
-                    let is_priv = self
-                        .windows
-                        .get(&window_id)
-                        .map(|w| w.is_private)
-                        .unwrap_or(false);
-                    self.downloads
-                        .start_managed_download(rec.url, dl_dir, Some(rec.id), is_priv);
-                }
+                let proxy = self.proxy.clone();
+                self.storage.spawn_query(
+                    move |svc| {
+                        let persisted = svc.list_downloads()?;
+                        Ok(persisted.into_iter().find(|d| d.id == id))
+                    },
+                    move |res| {
+                        if let Ok(Some(rec)) = res {
+                            let _ = proxy.send_event(AppEvent::RetryDownloadReady {
+                                window_id,
+                                id: rec.id,
+                                url: rec.url,
+                            });
+                        }
+                    },
+                );
             }
             ChromeCommand::OpenDownloadFile { path } => {
                 if let Err(e) = open_downloaded_file(&path) {
@@ -1674,15 +1909,24 @@ impl BrowserApp {
                 }
             }
             ChromeCommand::DeleteDownload { id } => {
-                let _ = self.storage.delete_download(id);
-                let persisted = self.storage.list_downloads().unwrap_or_default();
-                let merged = self.downloads.merge_with_persisted(persisted);
-                if let Some(win) = self.windows.get(&window_id) {
-                    win.push_host_event(
-                        source_tab_id.as_deref(),
-                        &HostEvent::DownloadsData { downloads: merged },
-                    );
-                }
+                let active_snap = self.downloads.active_records_snapshot();
+                let proxy = self.proxy.clone();
+                self.storage.spawn_query(
+                    move |svc| {
+                        svc.delete_download(id)?;
+                        svc.list_downloads()
+                    },
+                    move |res| {
+                        if let Ok(persisted) = res {
+                            let merged = merge_download_records(persisted, active_snap);
+                            let _ = proxy.send_event(AppEvent::PushHostEvent {
+                                window_id,
+                                tab_id: source_tab_id,
+                                event: Box::new(HostEvent::DownloadsData { downloads: merged }),
+                            });
+                        }
+                    },
+                );
             }
             ChromeCommand::FindInPage {
                 query,
@@ -1715,7 +1959,7 @@ impl BrowserApp {
             ChromeCommand::CloseFindBar => {
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.overlay.find_bar_open = false;
-                    let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                    let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                     win.relayout(&cfg);
                     if let Some(wv) = win.active_webview() {
                         let _ = wv.evaluate_script(
@@ -1738,7 +1982,7 @@ impl BrowserApp {
                 if mode == "region" && region.is_none() {
                     if let Some(win) = self.windows.get_mut(&window_id) {
                         win.overlay.modal_open = false;
-                        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                         win.relayout(&cfg);
                         if let Some(wv) = win.active_webview() {
                             let _ = wv.evaluate_script(
@@ -1769,7 +2013,7 @@ impl BrowserApp {
                         TabLayout::Vertical => TabLayout::Horizontal,
                     };
                     let _ = cfg.save(&self.paths.config_file);
-                    if let Some(win) = self.windows.get(&window_id) {
+                    if let Some(win) = self.windows.get_mut(&window_id) {
                         win.relayout(&cfg);
                     }
                 }
@@ -1780,7 +2024,7 @@ impl BrowserApp {
                     let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
                     cfg.appearance.sidebar_width = width.clamp(160, 460);
                     let _ = cfg.save(&self.paths.config_file);
-                    if let Some(win) = self.windows.get(&window_id) {
+                    if let Some(win) = self.windows.get_mut(&window_id) {
                         win.relayout(&cfg);
                     }
                 }
@@ -1796,12 +2040,18 @@ impl BrowserApp {
                     if modal_open {
                         win.close_menu_popup();
                     }
-                    win.overlay.modal_open = modal_open;
-                    win.overlay.dropdown_height = dropdown_height;
-                    win.overlay.find_bar_open = find_bar_open;
-                    win.overlay.right_overlay_width = right_overlay_width;
-                    let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
-                    win.relayout(&cfg);
+                    let changed = win.overlay.modal_open != modal_open
+                        || win.overlay.dropdown_height != dropdown_height
+                        || win.overlay.find_bar_open != find_bar_open
+                        || win.overlay.right_overlay_width != right_overlay_width;
+                    if changed {
+                        win.overlay.modal_open = modal_open;
+                        win.overlay.dropdown_height = dropdown_height;
+                        win.overlay.find_bar_open = find_bar_open;
+                        win.overlay.right_overlay_width = right_overlay_width;
+                        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+                        win.relayout(&cfg);
+                    }
                 }
             }
             ChromeCommand::WindowDrag => {
@@ -1815,10 +2065,11 @@ impl BrowserApp {
                 }
             }
             ChromeCommand::WindowToggleMaximize => {
-                if let Some(win) = self.windows.get(&window_id) {
+                if let Some(win) = self.windows.get_mut(&window_id) {
                     let next = !win.window.is_maximized();
                     win.window.set_maximized(next);
-                    let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                    win.last_maximized = next;
+                    let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                     win.relayout(&cfg);
                 }
                 self.sync_window(window_id);
@@ -2047,11 +2298,7 @@ impl BrowserApp {
                 alt,
                 key,
             } => {
-                let map = {
-                    let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
-                    ShortcutMap::from_config(&cfg.shortcuts)
-                };
-                if let Some(action) = map.match_js(ctrl, shift, alt, &key) {
+                if let Some(action) = self.shortcut_map.match_js(ctrl, shift, alt, &key) {
                     self.execute_shortcut(window_id, action, target);
                 }
             }
@@ -2125,15 +2372,16 @@ impl BrowserApp {
                 self.toggle_split_view(window_id, partner_tab_id);
             }
             ChromeCommand::CloseSplitView => {
-                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.split_tab_id = None;
                     win.relayout(&cfg);
                 }
+                drop(cfg);
                 self.sync_window(window_id);
             }
             ChromeCommand::SwapSplitPanes => {
-                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     if let (Some(left), Some(right)) =
                         (win.tabs.active_tab_id.clone(), win.split_tab_id.clone())
@@ -2151,39 +2399,47 @@ impl BrowserApp {
                         }
                     }
                 }
+                drop(cfg);
                 self.refresh_bookmarks_cache(window_id);
                 self.refresh_active_site_prefs(window_id);
                 self.sync_window(window_id);
             }
             ChromeCommand::SetSplitRatio { ratio } => {
-                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.split_ratio = ratio.clamp(0.25, 0.75);
                     win.relayout(&cfg);
                 }
+                drop(cfg);
                 self.sync_window(window_id);
             }
             ChromeCommand::SwitchWorkspace { workspace_id } => {
                 self.switch_workspace(window_id, workspace_id);
             }
             ChromeCommand::ToggleCompactMode => {
-                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.compact_mode = !win.compact_mode;
                     win.compact_reveal = false;
                     win.relayout(&cfg);
                 }
+                drop(cfg);
                 self.sync_window(window_id);
             }
             ChromeCommand::SetCompactReveal { revealed } => {
-                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+                let mut changed = false;
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     if win.compact_mode && win.compact_reveal != revealed {
                         win.compact_reveal = revealed;
                         win.relayout(&cfg);
+                        changed = true;
                     }
                 }
-                self.sync_window(window_id);
+                drop(cfg);
+                if changed {
+                    self.sync_window(window_id);
+                }
             }
             ChromeCommand::ToggleForceDark => {
                 self.toggle_force_dark(window_id);
@@ -2198,13 +2454,14 @@ impl BrowserApp {
                 }
             }
             ChromeCommand::ToggleNotesPanel => {
-                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                 let mut now_open = false;
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.notes_panel_open = !win.notes_panel_open;
                     now_open = win.notes_panel_open;
                     win.relayout(&cfg);
                 }
+                drop(cfg);
                 if now_open {
                     self.push_notes_list(window_id, None);
                 }
@@ -2281,18 +2538,20 @@ impl BrowserApp {
                 }
             }
             ChromeCommand::PageFullscreen { active } => {
-                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                 if let Some(win) = self.windows.get_mut(&window_id) {
-                    win.set_fullscreen(active, &cfg);
+                    win.set_page_fullscreen(active, &cfg);
                 }
+                drop(cfg);
                 self.sync_window(window_id);
             }
             ChromeCommand::ToggleFullscreen => {
-                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                 if let Some(win) = self.windows.get_mut(&window_id) {
-                    let next = !win.is_fullscreen;
+                    let next = !win.browser_fullscreen;
                     win.set_fullscreen(next, &cfg);
                 }
+                drop(cfg);
                 self.sync_window(window_id);
             }
             _ => {}
@@ -2977,50 +3236,43 @@ impl BrowserApp {
         });
     }
 
-    fn reload_bookmarks_cache(&mut self) {
-        let all = self.storage.list_bookmarks(None, None).unwrap_or_default();
+    fn update_bookmarks_cache_from(&mut self, all: &[Bookmark]) {
         self.cached_toolbar_bookmarks = all
             .iter()
             .filter(|b| b.folder == "Bookmarks Toolbar")
             .cloned()
             .collect();
-        self.cached_bookmarked_urls = all.into_iter().map(|b| b.url).collect();
+        self.cached_bookmarked_urls = all.iter().map(|b| b.url.clone()).collect();
+        self.bookmarks_version = self.bookmarks_version.wrapping_add(1);
     }
 
     fn refresh_bookmarks_cache(&mut self, window_id: WindowId) {
-        let toolbar = self.cached_toolbar_bookmarks.clone();
         if let Some(win) = self.windows.get_mut(&window_id) {
-            win.cached_toolbar_bookmarks = toolbar;
+            if win.cached_bookmarks_version != self.bookmarks_version {
+                win.cached_toolbar_bookmarks = self.cached_toolbar_bookmarks.clone();
+                win.cached_bookmarks_version = self.bookmarks_version;
+            }
             let active_url = win
                 .tabs
                 .active_tab()
-                .map(|t| t.url.clone())
-                .unwrap_or_default();
+                .map(|t| t.url.as_str())
+                .unwrap_or("");
             win.cached_active_bookmarked =
-                !active_url.is_empty() && self.cached_bookmarked_urls.contains(&active_url);
+                !active_url.is_empty() && self.cached_bookmarked_urls.contains(active_url);
         }
     }
 
-    fn push_bookmarks_to_window(&self, window_id: WindowId) {
-        let bookmarks = self.storage.list_bookmarks(None, None).unwrap_or_default();
-        let folders = self.storage.list_bookmark_folders().unwrap_or_default();
-        if let Some(win) = self.windows.get(&window_id) {
-            win.push_host_event(
-                None,
-                &HostEvent::BookmarksData { bookmarks, folders },
-            );
-        }
-    }
-
-    fn sync_window(&self, window_id: WindowId) {
-        if let Some(win) = self.windows.get(&window_id) {
+    fn sync_window(&mut self, window_id: WindowId) {
+        let active_dl = self.downloads.active_count();
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            win.last_synced_downloads_count = active_dl;
             let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
             let pol = self.nav_policy.read().unwrap_or_else(|e| e.into_inner());
-            win.push_state_sync(&cfg, &pol, self.downloads.active_count());
+            win.push_state_sync(&cfg, &pol, active_dl);
         }
     }
 
-    fn persist_session(&self) {
+    fn collect_session_snapshot(&self) -> (Vec<SessionGroupRecord>, Vec<SessionTabRecord>, u64) {
         let mut all_groups: Vec<SessionGroupRecord> = Vec::new();
         let mut all_tabs: Vec<SessionTabRecord> = Vec::new();
         let mut seen_groups: HashSet<String> = HashSet::new();
@@ -3042,9 +3294,42 @@ impl BrowserApp {
             }));
         }
 
+        let mut hasher = DefaultHasher::new();
+        all_groups.len().hash(&mut hasher);
+        for g in &all_groups {
+            g.id.hash(&mut hasher);
+            g.name.hash(&mut hasher);
+            g.color.hash(&mut hasher);
+        }
+        all_tabs.len().hash(&mut hasher);
+        for t in &all_tabs {
+            t.window_idx.hash(&mut hasher);
+            t.tab_order.hash(&mut hasher);
+            t.url.hash(&mut hasher);
+            t.title.hash(&mut hasher);
+            t.pinned.hash(&mut hasher);
+            t.group_id.hash(&mut hasher);
+            t.is_sleeping.hash(&mut hasher);
+            t.active.hash(&mut hasher);
+        }
+        (all_groups, all_tabs, hasher.finish())
+    }
+
+    fn persist_session(&mut self) {
+        let (all_groups, all_tabs, hash) = self.collect_session_snapshot();
+        self.last_session_hash = Some(hash);
         if let Err(e) = self.storage.save_session(all_groups, all_tabs) {
             warn!("Failed to persist session: {e}");
         }
+    }
+
+    fn persist_session_if_dirty_async(&mut self) {
+        let (all_groups, all_tabs, hash) = self.collect_session_snapshot();
+        if self.last_session_hash == Some(hash) {
+            return;
+        }
+        self.last_session_hash = Some(hash);
+        self.storage.save_session_fire_and_forget(all_groups, all_tabs);
     }
 
     fn shutdown_cleanly(&mut self) {
@@ -3057,7 +3342,8 @@ impl BrowserApp {
 
         if clear_on_exit {
             let _ = self.storage.clear_history_range(ClearTimeRange::AllTime);
-        } else {
+            let _ = self.storage.save_session(Vec::new(), Vec::new());
+        } else if !self.windows.is_empty() {
             self.persist_session();
         }
         let _ = self.storage.set_clean_exit(true);

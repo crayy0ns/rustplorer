@@ -80,12 +80,35 @@ enum RuleKind {
     Substring(String),
 }
 
+#[inline]
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    host == domain
+        || (host.len() > domain.len()
+            && host.ends_with(domain)
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+}
+
+/// Checks in O(labels) with zero heap allocations whether `host` or any parent domain is in `set`.
+#[inline]
+fn any_domain_suffix_in(set: &HashSet<String>, host: &str) -> bool {
+    if host.is_empty() || set.is_empty() {
+        return false;
+    }
+    if set.contains(host) {
+        return true;
+    }
+    for (idx, _) in host.match_indices('.') {
+        if set.contains(&host[idx + 1..]) {
+            return true;
+        }
+    }
+    false
+}
+
 impl RuleKind {
     fn matches(&self, full_url: &str, host: &str) -> bool {
         match self {
-            RuleKind::Domain(domain) => {
-                host == domain || host.ends_with(&format!(".{domain}"))
-            }
+            RuleKind::Domain(domain) => host_matches_domain(host, domain),
             RuleKind::UrlPrefix(prefix) => full_url.starts_with(prefix),
             RuleKind::Substring(sub) => full_url.contains(sub),
         }
@@ -95,9 +118,11 @@ impl RuleKind {
 /// EasyList-compatible content & tracker blocker.
 #[derive(Debug, Clone)]
 pub struct AdBlocker {
-    block_rules: Vec<RuleKind>,
-    exception_rules: Vec<RuleKind>,
+    non_domain_block_rules: Vec<RuleKind>,
+    non_domain_exception_rules: Vec<RuleKind>,
     blocked_domains: HashSet<String>,
+    exception_domains: HashSet<String>,
+    blocked_domains_json: String,
 }
 
 impl Default for AdBlocker {
@@ -109,9 +134,11 @@ impl Default for AdBlocker {
 impl AdBlocker {
     pub fn new() -> Self {
         let mut engine = Self {
-            block_rules: Vec::new(),
-            exception_rules: Vec::new(),
+            non_domain_block_rules: Vec::new(),
+            non_domain_exception_rules: Vec::new(),
             blocked_domains: HashSet::new(),
+            exception_domains: HashSet::new(),
+            blocked_domains_json: "[]".to_string(),
         };
         engine.parse_rules(BUILTIN_RULES);
         engine
@@ -147,15 +174,24 @@ impl AdBlocker {
 
             if let Some(exc) = line.strip_prefix("@@") {
                 if let Some(rule) = Self::parse_single_rule(exc) {
-                    self.exception_rules.push(rule);
+                    match rule {
+                        RuleKind::Domain(dom) => {
+                            self.exception_domains.insert(dom);
+                        }
+                        other => self.non_domain_exception_rules.push(other),
+                    }
                 }
             } else if let Some(rule) = Self::parse_single_rule(line) {
-                if let RuleKind::Domain(ref dom) = rule {
-                    self.blocked_domains.insert(dom.clone());
+                match rule {
+                    RuleKind::Domain(dom) => {
+                        self.blocked_domains.insert(dom);
+                    }
+                    other => self.non_domain_block_rules.push(other),
                 }
-                self.block_rules.push(rule);
             }
         }
+        let sorted = self.blocked_domains_list();
+        self.blocked_domains_json = serde_json::to_string(&sorted).unwrap_or_else(|_| "[]".into());
     }
 
     fn parse_single_rule(raw: &str) -> Option<RuleKind> {
@@ -209,10 +245,13 @@ impl AdBlocker {
         if is_whitelisted {
             return false;
         }
-        let lower_url = request_url.to_ascii_lowercase();
-        if lower_url.starts_with("about:") || lower_url.starts_with("rustplorer://") {
+        if request_url.len() >= 6 && request_url[..6].eq_ignore_ascii_case("about:") {
             return false;
         }
+        if request_url.len() >= 13 && request_url[..13].eq_ignore_ascii_case("rustplorer://") {
+            return false;
+        }
+        let lower_url = request_url.to_ascii_lowercase();
 
         let req_host = Url::parse(&lower_url)
             .ok()
@@ -220,10 +259,11 @@ impl AdBlocker {
             .unwrap_or_default();
 
         // Never block top-level navigation to the same domain unless explicitly matched as an ad path.
-        if self
-            .exception_rules
-            .iter()
-            .any(|r| r.matches(&lower_url, &req_host))
+        if any_domain_suffix_in(&self.exception_domains, &req_host)
+            || self
+                .non_domain_exception_rules
+                .iter()
+                .any(|r| r.matches(&lower_url, &req_host))
         {
             return false;
         }
@@ -231,19 +271,15 @@ impl AdBlocker {
         // Do not block first-party host root itself if user navigated directly there unless subpath matched.
         let is_same_site = !page_host.is_empty()
             && !req_host.is_empty()
-            && (req_host == page_host || req_host.ends_with(&format!(".{page_host}")));
+            && host_matches_domain(&req_host, page_host);
 
-        for rule in &self.block_rules {
-            if let RuleKind::Domain(_) = rule {
-                if is_same_site {
-                    continue;
-                }
-            }
-            if rule.matches(&lower_url, &req_host) {
-                return true;
-            }
+        if !is_same_site && any_domain_suffix_in(&self.blocked_domains, &req_host) {
+            return true;
         }
-        false
+
+        self.non_domain_block_rules
+            .iter()
+            .any(|rule| rule.matches(&lower_url, &req_host))
     }
 
     /// Exports domain list for fast in-page JS `fetch`/`XHR`/`sendBeacon` interception.
@@ -253,8 +289,13 @@ impl AdBlocker {
         list
     }
 
+    /// Returns cached sorted JSON array of blocked domains (avoids per-tab sort + serialization).
+    pub fn blocked_domains_json(&self) -> &str {
+        &self.blocked_domains_json
+    }
+
     pub fn rule_count(&self) -> usize {
-        self.block_rules.len()
+        self.blocked_domains.len() + self.non_domain_block_rules.len()
     }
 }
 
@@ -294,18 +335,18 @@ pub fn strip_tracking_params(raw_url: &str) -> String {
         return raw_url.to_string();
     }
 
-    let kept: Vec<(String, String)> = parsed
+    let has_tracker = parsed
         .query_pairs()
-        .filter(|(k, _)| {
-            let kl = k.to_ascii_lowercase();
-            !TRACKING_PARAMS.iter().any(|p| *p == kl)
-        })
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-
-    if kept.len() == parsed.query_pairs().count() {
+        .any(|(k, _)| TRACKING_PARAMS.iter().any(|p| p.eq_ignore_ascii_case(&k)));
+    if !has_tracker {
         return raw_url.to_string();
     }
+
+    let kept: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(k, _)| !TRACKING_PARAMS.iter().any(|p| p.eq_ignore_ascii_case(k)))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
 
     if kept.is_empty() {
         parsed.set_query(None);

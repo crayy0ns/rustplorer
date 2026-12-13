@@ -55,9 +55,13 @@ impl ContextPool {
 
     pub fn new_private() -> Result<Self> {
         let temp_dir = tempfile::tempdir()?;
-        let ctx = WebContext::new(Some(temp_dir.path().to_path_buf()));
+        let chrome_dir = temp_dir.path().join("chrome");
+        let priv_dir = temp_dir.path().join("private");
+        let _ = std::fs::create_dir_all(&chrome_dir);
+        let _ = std::fs::create_dir_all(&priv_dir);
+        let ctx = WebContext::new(Some(priv_dir));
         Ok(Self {
-            default_ctx: WebContext::new(Some(temp_dir.path().to_path_buf())),
+            default_ctx: WebContext::new(Some(chrome_dir)),
             container_ctxs: HashMap::new(),
             containers_base_dir: temp_dir.path().to_path_buf(),
             private_ctx: Some((ctx, temp_dir)),
@@ -241,12 +245,18 @@ pub fn build_popup_webview(
     parent_window_id: WindowId,
     url: &str,
     init_script: Option<String>,
+    is_light_theme: bool,
     ctx_pool: &mut ContextPool,
     config: &Arc<RwLock<AppConfig>>,
     user_chrome_css: &Arc<String>,
     proxy: EventLoopProxy<AppEvent>,
 ) -> Result<WebView> {
     let ctx = ctx_pool.context_for_group(None, false);
+    let bg = if is_light_theme {
+        (246, 247, 250, 255)
+    } else {
+        (26, 26, 33, 255)
+    };
     let mut builder = prepare_chrome_builder(
         ctx,
         parent_window_id,
@@ -256,7 +266,7 @@ pub fn build_popup_webview(
         user_chrome_css,
         proxy,
     )
-    .with_background_color((26, 26, 33, 255));
+    .with_background_color(bg);
     if let Some(script) = init_script {
         builder = builder.with_initialization_script(&script);
     }
@@ -524,8 +534,7 @@ fn build_init_script(
     user_content_css: &str,
 ) -> String {
     let policy = nav_policy.read().unwrap_or_else(|e| e.into_inner());
-    let domains_json =
-        serde_json::to_string(&policy.adblock.blocked_domains_list()).unwrap_or_else(|_| "[]".into());
+    let domains_json = policy.adblock.blocked_domains_json();
     let css_json = serde_json::to_string(user_content_css).unwrap_or_else(|_| "\"\"".into());
     let tab_json = serde_json::to_string(tab_id).unwrap_or_else(|_| "\"\"".into());
     let enabled = policy.adblock_enabled;
