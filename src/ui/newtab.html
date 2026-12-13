@@ -11,15 +11,19 @@
     .nt-brand { text-align: center; margin-bottom: 28px; }
     .nt-brand h1 { font-size: 32px; margin: 0 0 6px; letter-spacing: -0.02em; }
     .nt-search { display: flex; gap: 8px; max-width: 620px; margin: 0 auto 42px; }
-    .nt-search input { flex: 1; height: 46px; font-size: 15px; border-radius: 12px; padding: 0 16px; }
+    .nt-search input { flex: 1; height: 46px; font-size: 15px; border-radius: 12px; padding: 0 16px; min-width: 0; }
+    .nt-search .btn { height: 46px; padding: 0 22px; border-radius: 12px; font-size: 14px; }
     .section-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
+    .add-tile-form { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; align-items: center; }
+    .add-tile-form .input { min-width: 120px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 14px; margin-bottom: 36px; }
     .tile { background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 16px 12px; text-align: center; cursor: pointer; position: relative; text-decoration: none; color: inherit; transition: transform 0.12s ease, border-color 0.12s ease; }
-    .tile:hover { transform: translateY(-2px); border-color: var(--rp-accent); }
+    .tile:hover, .tile:focus-visible { transform: translateY(-2px); border-color: var(--rp-accent); outline: none; }
     .tile-icon { font-size: 26px; margin-bottom: 8px; }
     .tile-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .tile-del { position: absolute; top: 6px; right: 6px; border: none; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px; display: none; }
-    .tile:hover .tile-del { display: block; }
+    .tile-del { position: absolute; top: 6px; right: 6px; border: none; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px; display: none; border-radius: 4px; padding: 2px 5px; }
+    .tile-del:hover { color: var(--text-primary); background: var(--bg-hover); }
+    .tile:hover .tile-del, .tile:focus-within .tile-del { display: block; }
   </style>
 </head>
 <body>
@@ -38,6 +42,13 @@
       <span>Pinned Shortcuts</span>
       <button id="btn-add-tile" class="btn sm">+ Add Shortcut</button>
     </div>
+    <form id="add-tile-form" class="card add-tile-form hidden">
+      <input id="tile-name" class="input" type="text" placeholder="Shortcut name" style="flex:1;" />
+      <input id="tile-url" class="input" type="text" placeholder="https://example.com" style="flex:2;" />
+      <input id="tile-icon" class="input" type="text" placeholder="Emoji (🌐)" style="width:90px;" />
+      <button class="btn sm primary" type="submit">Add</button>
+      <button id="btn-cancel-tile" class="btn sm" type="button">Cancel</button>
+    </form>
     <div id="speed-dial" class="grid"></div>
 
     <div class="section-title"><span>Recent Sites</span></div>
@@ -46,37 +57,90 @@
 
   <script>
     const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    const $ = (id) => document.getElementById(id);
     let currentCfg = null;
+
+    function applyThemeMode(mode) {
+      const m = (mode || getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode") || "dark").trim().replace(/['"]/g, "");
+      document.body.classList.remove("theme-light", "theme-system");
+      if (m === "light") document.body.classList.add("theme-light");
+      else if (m === "system") document.body.classList.add("theme-system");
+    }
+    applyThemeMode();
+
+    function applyWallpaper(cfg) {
+      const wp = cfg?.general?.newtab_wallpaper;
+      if (!wp) {
+        document.body.style.backgroundImage = "";
+        return;
+      }
+      const isLight = document.body.classList.contains("theme-light") ||
+        (document.body.classList.contains("theme-system") && window.matchMedia("(prefers-color-scheme: light)").matches);
+      const overlay = isLight
+        ? "linear-gradient(rgba(245,245,248,0.78), rgba(245,245,248,0.9))"
+        : "linear-gradient(rgba(18,18,24,0.72), rgba(18,18,24,0.86))";
+      const safeUrl = String(wp).replace(/['"\\()]/g, "");
+      document.body.style.backgroundImage = `${overlay}, url('${safeUrl}')`;
+    }
 
     $("search-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const q = document.getElementById("search-box").value.trim();
+      const q = $("search-box").value.trim();
       if (q) send({ cmd: "navigate", url: q });
     });
-    function $(id) { return document.getElementById(id); }
 
+    const closeTileForm = () => {
+      $("add-tile-form").classList.add("hidden");
+      $("tile-name").value = "";
+      $("tile-url").value = "";
+      $("tile-icon").value = "";
+    };
     $("btn-add-tile").addEventListener("click", () => {
-      const title = prompt("Shortcut Name:");
-      if (!title) return;
-      const url = prompt("URL (e.g. https://rust-lang.org):");
-      if (!url) return;
-      const icon = prompt("Emoji Icon (optional):", "🌐") || "🌐";
-      send({ cmd: "add_speed_dial", title, url, icon });
+      const form = $("add-tile-form");
+      form.classList.toggle("hidden");
+      if (!form.classList.contains("hidden")) $("tile-name").focus();
+    });
+    $("btn-cancel-tile").addEventListener("click", closeTileForm);
+    $("add-tile-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const title = $("tile-name").value.trim();
+      let url = $("tile-url").value.trim();
+      if (!url) { $("tile-url").focus(); return; }
+      if (!/^[a-z]+:/i.test(url)) url = "https://" + url;
+      const icon = $("tile-icon").value.trim() || "🌐";
+      send({ cmd: "add_speed_dial", title: title || url, url, icon });
+      closeTileForm();
+    });
+    $("add-tile-form").addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeTileForm();
     });
 
     window.__rpReceive = (msg) => {
+      if (msg.event === "config_data" && msg.config) {
+        currentCfg = msg.config;
+        applyThemeMode(msg.config.appearance?.theme);
+        if (msg.config.appearance?.accent_color) {
+          document.documentElement.style.setProperty("--rp-accent", msg.config.appearance.accent_color);
+        }
+        applyWallpaper(msg.config);
+        return;
+      }
       if (msg.event === "new_tab_data") {
         currentCfg = msg.config;
-        document.body.classList.toggle("theme-light", msg.config.appearance.theme === "light");
-        if (msg.config.general.newtab_wallpaper) {
-          document.body.style.backgroundImage = `linear-gradient(rgba(18,18,24,0.72), rgba(18,18,24,0.86)), url('${msg.config.general.newtab_wallpaper}')`;
+        applyThemeMode(msg.config.appearance?.theme);
+        if (msg.config.appearance?.accent_color) {
+          document.documentElement.style.setProperty("--rp-accent", msg.config.appearance.accent_color);
         }
+        applyWallpaper(msg.config);
         const grid = $("speed-dial");
         grid.innerHTML = "";
         (msg.config.general.pinned_shortcuts || []).forEach((s) => {
           const card = document.createElement("div");
           card.className = "tile";
-          card.innerHTML = `<button class="tile-del" title="Remove">✕</button><div class="tile-icon">${s.icon || "🌐"}</div><div class="tile-title"></div>`;
+          card.tabIndex = 0;
+          card.setAttribute("role", "link");
+          card.innerHTML = `<button class="tile-del" title="Remove" aria-label="Remove shortcut">✕</button><div class="tile-icon"></div><div class="tile-title"></div>`;
+          card.querySelector(".tile-icon").textContent = s.icon || "🌐";
           card.querySelector(".tile-title").textContent = s.title;
           card.addEventListener("mousedown", (e) => {
             if (e.button === 1 && !e.target.classList.contains("tile-del")) {
@@ -94,6 +158,12 @@
               e.stopPropagation();
               send({ cmd: "remove_speed_dial", url: s.url });
             } else {
+              send({ cmd: "navigate", url: s.url });
+            }
+          });
+          card.addEventListener("keydown", (e) => {
+            if (e.target === card && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
               send({ cmd: "navigate", url: s.url });
             }
           });
@@ -125,6 +195,9 @@
         }
       }
     };
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) send({ cmd: "get_new_tab_data" });
+    });
     send({ cmd: "get_new_tab_data" });
   </script>
 </body>

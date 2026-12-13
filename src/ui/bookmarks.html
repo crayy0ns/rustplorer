@@ -18,11 +18,11 @@
       </div>
     </div>
 
-    <div class="card" style="display:flex;gap:8px;flex-wrap:wrap;">
+    <div class="card" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
       <input id="add-title" class="input" placeholder="Title" style="flex:1;min-width:160px" />
-      <input id="add-url" class="input" placeholder="https://..." style="flex:2;min-width:200px" />
+      <input id="add-url" class="input" placeholder="https://example.com" style="flex:2;min-width:200px" />
       <input id="add-folder" class="input" placeholder="Folder" value="Bookmarks Toolbar" style="width:160px" />
-      <input id="add-tags" class="input" placeholder="tags" style="width:120px" />
+      <input id="add-tags" class="input" placeholder="Tags (comma-separated)" style="width:170px" />
       <button id="btn-add" class="btn primary">Add</button>
     </div>
 
@@ -32,6 +32,14 @@
   <script>
     const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
     const $ = (id) => document.getElementById(id);
+
+    function applyThemeMode(mode) {
+      const m = (mode || getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode") || "dark").trim().replace(/['"]/g, "");
+      document.body.classList.remove("theme-light", "theme-system");
+      if (m === "light") document.body.classList.add("theme-light");
+      else if (m === "system") document.body.classList.add("theme-system");
+    }
+    applyThemeMode();
 
     const refresh = () => {
       send({
@@ -45,9 +53,10 @@
     $("folder-filter").addEventListener("change", refresh);
     $("btn-export").addEventListener("click", () => send({ cmd: "export_bookmarks_html" }));
     $("btn-import").addEventListener("click", () => send({ cmd: "import_bookmarks_html" }));
-    $("btn-add").addEventListener("click", () => {
-      const url = $("add-url").value.trim();
-      if (!url) return;
+    const addBookmark = () => {
+      let url = $("add-url").value.trim();
+      if (!url) { $("add-url").focus(); return; }
+      if (!/^[a-z]+:/i.test(url)) url = "https://" + url;
       send({
         cmd: "upsert_bookmark",
         title: $("add-title").value.trim() || url,
@@ -58,6 +67,15 @@
       $("add-title").value = "";
       $("add-url").value = "";
       $("add-tags").value = "";
+    };
+    $("btn-add").addEventListener("click", addBookmark);
+    [$("add-title"), $("add-url"), $("add-folder"), $("add-tags")].forEach((inp) => {
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          addBookmark();
+        }
+      });
     });
 
     function render(bookmarks, folders) {
@@ -72,13 +90,25 @@
         sel.appendChild(opt);
       });
 
+      const q = $("search").value.trim().toLowerCase();
+      const folder = sel.value;
+      const filtered = (bookmarks || []).filter((bm) => {
+        if (folder !== "All" && bm.folder !== folder) return false;
+        if (!q) return true;
+        return (
+          (bm.title || "").toLowerCase().includes(q) ||
+          (bm.url || "").toLowerCase().includes(q) ||
+          (bm.tags || "").toLowerCase().includes(q)
+        );
+      });
+
       const list = $("bookmarks-list");
       list.innerHTML = "";
-      if (!bookmarks || bookmarks.length === 0) {
+      if (filtered.length === 0) {
         list.innerHTML = `<div class="muted">No bookmarks match your filter.</div>`;
         return;
       }
-      bookmarks.forEach((bm) => {
+      filtered.forEach((bm) => {
         const row = document.createElement("div");
         row.className = "list-row";
         row.innerHTML = `
@@ -94,6 +124,13 @@
           e.preventDefault();
           send({ cmd: "navigate", url: bm.url });
         });
+        a.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+        a.addEventListener("auxclick", (e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            send({ cmd: "open_link_in_tab", url: bm.url, active: false });
+          }
+        });
         row.querySelector(".list-sub").textContent = `[${bm.folder}] ${bm.url}${bm.tags ? " · #" + bm.tags : ""}`;
         row.querySelector("button").addEventListener("click", () => {
           send({ cmd: "remove_bookmark", url: null, id: bm.id });
@@ -104,7 +141,19 @@
 
     window.__rpReceive = (msg) => {
       if (msg.event === "bookmarks_data") render(msg.bookmarks, msg.folders);
+      else if (msg.event === "config_data" && msg.config) {
+        applyThemeMode(msg.config.appearance?.theme);
+        if (msg.config.appearance?.accent_color) {
+          document.documentElement.style.setProperty("--rp-accent", msg.config.appearance.accent_color);
+        }
+      }
     };
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        send({ cmd: "get_config" });
+        refresh();
+      }
+    });
     refresh();
   </script>
 </body>

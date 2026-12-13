@@ -6,9 +6,41 @@
   <link rel="stylesheet" href="about_pages.css" />
   <link rel="stylesheet" href="theme.css" />
   <style>
+    :root {
+      --gc-bg: radial-gradient(circle at top right, #23113a 0%, #14121a 55%, #0e0d12 100%);
+      --gc-banner-bg: rgba(168, 85, 247, 0.1);
+      --gc-banner-border: rgba(192, 132, 252, 0.35);
+      --gc-timer-bg: rgba(255, 255, 255, 0.06);
+      --gc-warn-fg: #fbbf24;
+      --gc-bar-bg: rgba(0, 0, 0, 0.28);
+      --gc-frame-bg: #0d0d12;
+      --gc-err-fg: #f87171;
+    }
     body {
-      background: radial-gradient(circle at top right, #23113a 0%, #14121a 55%, #0e0d12 100%);
+      background: var(--gc-bg);
       min-height: 100vh;
+    }
+    body.theme-light {
+      --gc-bg: radial-gradient(circle at top right, #f3e8ff 0%, #f5f5f8 55%, #ececf2 100%);
+      --gc-banner-bg: rgba(147, 51, 234, 0.08);
+      --gc-banner-border: rgba(147, 51, 234, 0.26);
+      --gc-timer-bg: rgba(0, 0, 0, 0.045);
+      --gc-warn-fg: #b45309;
+      --gc-bar-bg: rgba(0, 0, 0, 0.04);
+      --gc-frame-bg: #f5f5f8;
+      --gc-err-fg: #dc2626;
+    }
+    @media (prefers-color-scheme: light) {
+      body.theme-system {
+        --gc-bg: radial-gradient(circle at top right, #f3e8ff 0%, #f5f5f8 55%, #ececf2 100%);
+        --gc-banner-bg: rgba(147, 51, 234, 0.08);
+        --gc-banner-border: rgba(147, 51, 234, 0.26);
+        --gc-timer-bg: rgba(0, 0, 0, 0.045);
+        --gc-warn-fg: #b45309;
+        --gc-bar-bg: rgba(0, 0, 0, 0.04);
+        --gc-frame-bg: #f5f5f8;
+        --gc-err-fg: #dc2626;
+      }
     }
     .gc-shell { max-width: 1180px; margin: 0 auto; padding: 28px 24px 64px; }
     .gc-banner {
@@ -17,8 +49,8 @@
       justify-content: space-between;
       gap: 16px;
       flex-wrap: wrap;
-      background: rgba(168, 85, 247, 0.1);
-      border: 1px solid rgba(192, 132, 252, 0.35);
+      background: var(--gc-banner-bg);
+      border: 1px solid var(--gc-banner-border);
       border-radius: 14px;
       padding: 18px 22px;
       margin-bottom: 20px;
@@ -39,10 +71,10 @@
       font-size: 13px;
       padding: 5px 11px;
       border-radius: 8px;
-      background: rgba(255, 255, 255, 0.06);
+      background: var(--gc-timer-bg);
       border: 1px solid var(--border-subtle);
     }
-    .gc-timer.warn { border-color: #f59e0b; color: #fbbf24; }
+    .gc-timer.warn { border-color: #f59e0b; color: var(--gc-warn-fg); }
     .gc-tabs { display: flex; gap: 8px; margin-bottom: 16px; }
     .gc-tab-btn {
       border: 1px solid var(--border-subtle);
@@ -69,6 +101,7 @@
     .wall-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
     .wall-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
     .wall-grid.cols-1 { grid-template-columns: 1fr; }
+    @media (max-width: 720px) { .wall-grid { grid-template-columns: 1fr; } }
     .wall-pane {
       background: var(--bg-card);
       border: 1px solid var(--border-subtle);
@@ -82,11 +115,11 @@
       display: flex;
       gap: 6px;
       padding: 7px;
-      background: rgba(0, 0, 0, 0.28);
+      background: var(--gc-bar-bg);
       border-bottom: 1px solid var(--border-subtle);
     }
     .wall-pane-bar input { flex: 1; padding: 5px 8px; font-size: 12px; }
-    .wall-frame { width: 100%; flex: 1; border: none; background: #0d0d12; min-height: 290px; }
+    .wall-frame { width: 100%; flex: 1; border: none; background: var(--gc-frame-bg); min-height: 290px; }
 
     .pin-gate {
       max-width: 380px;
@@ -94,6 +127,7 @@
       text-align: center;
       padding: 28px;
     }
+    .pin-error { color: var(--gc-err-fg); margin-top: 10px; }
     .hidden { display: none !important; }
   </style>
 </head>
@@ -103,7 +137,7 @@
     <p class="muted">Enter your configured PIN to unlock the private stash.</p>
     <input id="pin-input" class="input" type="password" placeholder="PIN code" style="width:100%;margin-bottom:12px;" />
     <button id="btn-unlock" class="btn primary" style="width:100%;">Unlock</button>
-    <p id="pin-error" class="muted" style="color:#f87171;margin-top:10px;"></p>
+    <p id="pin-error" class="muted pin-error"></p>
   </div>
 
   <div id="gc-main" class="gc-shell">
@@ -171,6 +205,14 @@
   <script>
     const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
     const $ = (id) => document.getElementById(id);
+
+    function applyThemeMode(mode) {
+      const m = (mode || getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode") || "dark").trim().replace(/['"]/g, "");
+      document.body.classList.remove("theme-light", "theme-system");
+      if (m === "light") document.body.classList.add("theme-light");
+      else if (m === "system") document.body.classList.add("theme-system");
+    }
+    applyThemeMode();
 
     let stash = [];
     let goonConfig = { enabled: true, pin_code: "", touch_grass_minutes: 45 };
@@ -323,9 +365,9 @@
       });
     }
 
-    $("btn-add-stash").addEventListener("click", () => {
+    const addStash = () => {
       let url = $("st-url").value.trim();
-      if (!url) return;
+      if (!url) { $("st-url").focus(); return; }
       if (!/^https?:\/\//i.test(url)) url = "https://" + url;
       send({
         cmd: "upsert_goon_stash",
@@ -337,6 +379,15 @@
       $("st-title").value = "";
       $("st-url").value = "";
       $("st-notes").value = "";
+    };
+    $("btn-add-stash").addEventListener("click", addStash);
+    [$("st-title"), $("st-url"), $("st-cat"), $("st-notes")].forEach((inp) => {
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          addStash();
+        }
+      });
     });
     $("cat-filter").addEventListener("change", renderStash);
     $("st-search").addEventListener("input", renderStash);
@@ -361,6 +412,13 @@
     });
 
     window.__rpReceive = (msg) => {
+      if (msg.event === "config_data" && msg.config) {
+        applyThemeMode(msg.config.appearance?.theme);
+        if (msg.config.appearance?.accent_color) {
+          document.documentElement.style.setProperty("--rp-accent", msg.config.appearance.accent_color);
+        }
+        return;
+      }
       if (msg.event === "goon_data") {
         stash = msg.stash || [];
         if (msg.config) goonConfig = msg.config;
@@ -376,6 +434,9 @@
       }
     };
 
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) send({ cmd: "get_config" });
+    });
     send({ cmd: "list_goon_stash", category: null });
   </script>
 </body>

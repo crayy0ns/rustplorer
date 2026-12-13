@@ -39,13 +39,13 @@
         </button>
       </div>
 
-      <button id="tab-scroll-left" class="icon-btn tab-scroll-btn hidden" title="Scroll tabs left">
+      <button id="tab-scroll-left" class="icon-btn tab-scroll-btn hidden" title="Scroll tabs left" aria-label="Scroll tabs left">
         <svg class="svg-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
       </button>
 
-      <div id="tabs-scroll-container" class="tabs-scroll-container"></div>
+      <div id="tabs-scroll-container" class="tabs-scroll-container" role="tablist" aria-label="Tabs"></div>
 
-      <button id="tab-scroll-right" class="icon-btn tab-scroll-btn hidden" title="Scroll tabs right">
+      <button id="tab-scroll-right" class="icon-btn tab-scroll-btn hidden" title="Scroll tabs right" aria-label="Scroll tabs right">
         <svg class="svg-icon sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
       </button>
 
@@ -167,11 +167,11 @@
     <div id="find-bar" class="find-bar hidden">
       <input id="find-input" type="text" placeholder="Find in page..." autocomplete="off" />
       <span id="find-count" class="find-count">0 of 0</span>
-      <button id="btn-find-prev" class="icon-btn sm" title="Previous match">▲</button>
-      <button id="btn-find-next" class="icon-btn sm" title="Next match">▼</button>
+      <button id="btn-find-prev" class="icon-btn sm" title="Previous match" aria-label="Previous match">▲</button>
+      <button id="btn-find-next" class="icon-btn sm" title="Next match" aria-label="Next match">▼</button>
       <label class="find-toggle"><input id="find-case" type="checkbox" /> Match Case</label>
       <label class="find-toggle"><input id="find-highlight" type="checkbox" checked /> Highlight All</label>
-      <button id="btn-find-close" class="icon-btn sm" title="Close Find Bar (Esc)">✕</button>
+      <button id="btn-find-close" class="icon-btn sm" title="Close Find Bar (Esc)" aria-label="Close Find Bar">✕</button>
     </div>
 
     <!-- Vertical Tab Sidebar -->
@@ -190,7 +190,7 @@
           </button>
         </div>
       </div>
-      <div id="tabs-vertical-container" class="tabs-vertical-container"></div>
+      <div id="tabs-vertical-container" class="tabs-vertical-container" role="tablist" aria-label="Vertical Tabs"></div>
       <div id="sidebar-resizer" class="sidebar-resizer"></div>
     </aside>
 
@@ -204,8 +204,8 @@
       <div class="notes-header">
         <span class="sidebar-title">Quick Notes</span>
         <div class="notes-hdr-actions">
-          <button id="btn-note-new" class="icon-btn sm" title="New Note">+</button>
-          <button id="btn-note-close" class="icon-btn sm" title="Close Notes (Alt+N)">✕</button>
+          <button id="btn-note-new" class="icon-btn sm" title="New Note" aria-label="New Note">+</button>
+          <button id="btn-note-close" class="icon-btn sm" title="Close Notes (Alt+N)" aria-label="Close Notes">✕</button>
         </div>
       </div>
       <div class="notes-search-wrap">
@@ -272,7 +272,7 @@
       <div id="modal-command-palette" class="modal-card cmd-palette-card hidden">
         <div class="modal-header">
           <h3>Command Palette</h3>
-          <button class="icon-btn sm modal-close">✕</button>
+          <button class="icon-btn sm modal-close" title="Close" aria-label="Close">✕</button>
         </div>
         <input id="cmd-palette-input" class="modal-input" type="text" placeholder="Run a command, jump to tab, or switch workspace..." autocomplete="off" />
         <div id="cmd-palette-list" class="tab-search-list"></div>
@@ -282,7 +282,7 @@
       <div id="modal-tab-search" class="modal-card hidden">
         <div class="modal-header">
           <h3>Quick Tab Search</h3>
-          <button class="icon-btn sm modal-close">✕</button>
+          <button class="icon-btn sm modal-close" title="Close" aria-label="Close">✕</button>
         </div>
         <input id="tab-search-input" class="modal-input" type="text" placeholder="Type tab title or URL..." />
         <div id="tab-search-list" class="tab-search-list"></div>
@@ -292,7 +292,7 @@
       <div id="modal-ram" class="modal-card hidden">
         <div class="modal-header">
           <h3>RAM Saver &amp; Performance</h3>
-          <button class="icon-btn sm modal-close">✕</button>
+          <button class="icon-btn sm modal-close" title="Close" aria-label="Close">✕</button>
         </div>
         <div id="ram-stats-box" class="ram-stats-box"></div>
         <label class="field-label">Max Active WebViews in RAM (LRU Auto-Sleep)
@@ -316,8 +316,8 @@
       <!-- Bookmark Editor Modal -->
       <div id="modal-bookmark" class="modal-card hidden">
         <div class="modal-header">
-          <h3>Edit Bookmark</h3>
-          <button class="icon-btn sm modal-close">✕</button>
+          <h3 id="bm-modal-title">Edit Bookmark</h3>
+          <button class="icon-btn sm modal-close" title="Close" aria-label="Close">✕</button>
         </div>
         <label class="field-label">Name<input id="bm-title" class="modal-input" type="text" /></label>
         <label class="field-label">Folder
@@ -339,7 +339,7 @@
       <div id="modal-shield" class="modal-card hidden">
         <div class="modal-header">
           <h3>Site Security &amp; Privacy Shield</h3>
-          <button class="icon-btn sm modal-close">✕</button>
+          <button class="icon-btn sm modal-close" title="Close" aria-label="Close">✕</button>
         </div>
         <div id="shield-details" class="shield-details"></div>
         <div class="modal-footer">
@@ -352,7 +352,7 @@
       <div id="modal-clear-data" class="modal-card hidden">
         <div class="modal-header">
           <h3>Clear Browsing Data</h3>
-          <button class="icon-btn sm modal-close">✕</button>
+          <button class="icon-btn sm modal-close" title="Close" aria-label="Close">✕</button>
         </div>
         <label class="field-label">Time Range
           <select id="clear-range" class="modal-input">
@@ -377,7 +377,7 @@
       <div id="modal-groups" class="modal-card hidden">
         <div class="modal-header">
           <h3>Tab Groups &amp; Containers</h3>
-          <button class="icon-btn sm modal-close">✕</button>
+          <button class="icon-btn sm modal-close" title="Close" aria-label="Close">✕</button>
         </div>
         <div id="groups-list" class="groups-list"></div>
         <div class="group-add-row">

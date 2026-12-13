@@ -27,10 +27,23 @@
 
   <script>
     const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    function applyThemeMode(mode) {
+      const m = (mode || getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode") || "dark").trim().replace(/['"]/g, "");
+      document.body.classList.remove("theme-light", "theme-system");
+      if (m === "light") document.body.classList.add("theme-light");
+      else if (m === "system") document.body.classList.add("theme-system");
+    }
+    applyThemeMode();
+
     const params = new URLSearchParams(location.search);
     const targetUrl = params.get("url") || "";
     const host = params.get("host") || "";
-    document.getElementById("target-url").textContent = targetUrl;
+    const urlEl = document.getElementById("target-url");
+    urlEl.textContent = targetUrl;
+    if (!targetUrl) urlEl.style.display = "none";
+    if (!targetUrl.startsWith("http://")) {
+      document.getElementById("btn-try-https").style.display = "none";
+    }
 
     document.getElementById("btn-back").addEventListener("click", () => send({ cmd: "go_back" }));
     document.getElementById("btn-try-https").addEventListener("click", () => {
@@ -40,6 +53,18 @@
     });
     document.getElementById("btn-continue").addEventListener("click", () => {
       send({ cmd: "allow_https_fallback", host, url: targetUrl });
+    });
+
+    window.__rpReceive = (msg) => {
+      if (msg.event === "config_data" && msg.config) {
+        applyThemeMode(msg.config.appearance?.theme);
+        if (msg.config.appearance?.accent_color) {
+          document.documentElement.style.setProperty("--rp-accent", msg.config.appearance.accent_color);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) send({ cmd: "get_config" });
     });
   </script>
 </body>

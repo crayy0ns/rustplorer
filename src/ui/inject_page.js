@@ -66,7 +66,7 @@
       st.id = "rp-force-dark";
       st.textContent = `
         html { filter: invert(0.92) hue-rotate(180deg) !important; background: #111 !important; }
-        img, video, picture, canvas, svg image, [style*="background-image"] {
+        img:not(picture img), video, picture, canvas, svg image, [style*="background-image"] {
           filter: invert(1) hue-rotate(180deg) !important;
         }
       `;
@@ -369,7 +369,7 @@
     st.id = "rp-find-style";
     st.textContent = `
       mark.rp-find-match { background: #fde047; color: #111; border-radius: 2px; padding: 0 1px; }
-      mark.rp-find-match.rp-find-active { background: #ff7139; color: #fff; outline: 2px solid #fff; }
+      mark.rp-find-match.rp-find-active { background: #ff7139; color: #fff; box-shadow: 0 0 0 2px #111, 0 0 0 3.5px #fff; }
       mark.rp-find-match.rp-find-dim { background: transparent; color: inherit; }
     `;
     (document.head || document.documentElement).appendChild(st);
@@ -524,8 +524,21 @@
       startY = 0,
       dragging = false;
     const dpr = window.devicePixelRatio || 1;
+    const cleanup = () => {
+      overlay.remove();
+      window.removeEventListener("keydown", onKeyDown);
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") cleanup();
+    };
+    window.addEventListener("keydown", onKeyDown);
 
+    overlay.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      cleanup();
+    });
     overlay.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
       dragging = true;
       startX = e.clientX;
       startY = e.clientY;
@@ -553,17 +566,11 @@
       const y = Math.round(Math.min(startY, e.clientY) * dpr);
       const w = Math.round(Math.abs(e.clientX - startX) * dpr);
       const h = Math.round(Math.abs(e.clientY - startY) * dpr);
-      overlay.remove();
+      cleanup();
       if (w > 8 && h > 8) {
         setTimeout(() => {
           post({ cmd: "page_region_selected", region: { x, y, width: w, height: h } });
         }, 60);
-      }
-    });
-    window.addEventListener("keydown", function esc(e) {
-      if (e.key === "Escape") {
-        overlay.remove();
-        window.removeEventListener("keydown", esc);
       }
     });
   };
@@ -673,9 +680,10 @@
     true
   );
 
-  // 9. Forward Browser Keyboard Shortcuts (with repeat guard)
+  // 9. Forward Browser Keyboard Shortcuts (with repeat and AltGr guards)
   window.addEventListener("keydown", (e) => {
     if (e.repeat) return;
+    if (e.getModifierState && e.getModifierState("AltGraph")) return;
     const k = e.key;
     const low = k.length === 1 ? k.toLowerCase() : k;
     const isBrowserCombo =
