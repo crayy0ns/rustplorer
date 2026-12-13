@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' rustplorer: http://rustplorer.about http://rustplorer.chrome; style-src 'unsafe-inline' 'self' rustplorer: http://rustplorer.about http://rustplorer.chrome; script-src 'unsafe-inline'; img-src http: https: data:; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <title>Reader Mode — Rustplorer</title>
   <link rel="stylesheet" href="about_pages.css" />
   <style>
@@ -161,17 +162,126 @@
     });
     $("btn-exit-reader").addEventListener("click", () => send({ cmd: "toggle_reader_mode" }));
 
+    const ALLOWED_ARTICLE_TAGS = new Set([
+      "p", "h1", "h2", "h3", "h4", "h5", "h6",
+      "ul", "ol", "li", "blockquote", "pre", "code",
+      "em", "strong", "b", "i", "u", "s", "a", "img",
+      "figure", "figcaption", "table", "thead", "tbody",
+      "tr", "th", "td", "hr", "br", "span", "div",
+      "article", "section",
+    ]);
+    const DROP_SUBTREE_TAGS = new Set([
+      "script", "style", "iframe", "frame", "frameset", "object",
+      "embed", "applet", "svg", "math", "template", "noscript",
+      "textarea", "title", "xmp", "noembed", "noframes",
+      "form", "input", "button", "select", "option", "optgroup",
+      "meta", "base", "link", "audio", "video", "source", "canvas",
+    ]);
+
+    function sanitizeArticleUrl(raw, allowDataImage) {
+      const val = String(raw || "").trim();
+      if (!val) return null;
+      if (allowDataImage && /^data:/i.test(val)) {
+        return /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|ico);base64,[A-Za-z0-9+/=]+$/i.test(val)
+          ? val
+          : null;
+      }
+      try {
+        const parsed = new URL(val);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+        if (parsed.hostname.toLowerCase().startsWith("rustplorer.")) return null;
+        return parsed.href;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function sanitizeNodeInto(sourceNode, targetParent) {
+      for (const child of Array.from(sourceNode.childNodes)) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          targetParent.appendChild(document.createTextNode(child.nodeValue || ""));
+          continue;
+        }
+        if (child.nodeType !== Node.ELEMENT_NODE) continue;
+
+        const tag = child.tagName.toLowerCase();
+        if (DROP_SUBTREE_TAGS.has(tag)) continue;
+
+        if (!ALLOWED_ARTICLE_TAGS.has(tag)) {
+          sanitizeNodeInto(child, targetParent);
+          continue;
+        }
+
+        const cleanEl = document.createElement(tag);
+        for (const attr of Array.from(child.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith("on") || name === "style" || name === "srcdoc") continue;
+
+          if (tag === "a" && name === "href") {
+            const safeHref = sanitizeArticleUrl(attr.value, false);
+            if (safeHref) {
+              cleanEl.setAttribute("href", safeHref);
+              cleanEl.setAttribute("rel", "noopener noreferrer");
+            }
+          } else if (tag === "img" && name === "src") {
+            const safeSrc = sanitizeArticleUrl(attr.value, true);
+            if (safeSrc) cleanEl.setAttribute("src", safeSrc);
+          } else if (tag === "img" && name === "alt") {
+            cleanEl.setAttribute("alt", attr.value);
+          } else if (tag === "img" && (name === "width" || name === "height")) {
+            if (/^\d{1,5}$/.test(attr.value.trim())) cleanEl.setAttribute(name, attr.value.trim());
+          } else if ((tag === "td" || tag === "th") && (name === "colspan" || name === "rowspan")) {
+            if (/^\d{1,3}$/.test(attr.value.trim())) cleanEl.setAttribute(name, attr.value.trim());
+          } else if (tag === "ol" && name === "start") {
+            if (/^-?\d{1,6}$/.test(attr.value.trim())) cleanEl.setAttribute("start", attr.value.trim());
+          } else if (name === "title" || name === "lang" || name === "aria-label") {
+            cleanEl.setAttribute(name, attr.value);
+          } else if (name === "dir" && /^(ltr|rtl|auto)$/i.test(attr.value.trim())) {
+            cleanEl.setAttribute("dir", attr.value.trim().toLowerCase());
+          }
+        }
+
+        sanitizeNodeInto(child, cleanEl);
+        targetParent.appendChild(cleanEl);
+      }
+    }
+
+    function sanitizeArticleHtml(html) {
+      const frag = document.createDocumentFragment();
+      if (!html) return frag;
+      const doc = new DOMParser().parseFromString(String(html), "text/html");
+      if (doc && doc.body) {
+        sanitizeNodeInto(doc.body, frag);
+      }
+      return frag;
+    }
+
+    function renderArticle(article) {
+      const body = $("art-body");
+      if (article) {
+        $("art-title").textContent = article.title || "Untitled Article";
+        $("art-meta").textContent = [article.site_name, article.byline].filter(Boolean).join(" · ");
+        const sanitized = sanitizeArticleHtml(article.content_html);
+        if (sanitized.childNodes.length > 0) {
+          body.replaceChildren(sanitized);
+        } else {
+          const fallback = document.createElement("p");
+          fallback.textContent = "No readable content found.";
+          body.replaceChildren(fallback);
+        }
+      } else {
+        $("art-title").textContent = "Reader Mode";
+        $("art-meta").textContent = "";
+        const emptyMsg = document.createElement("p");
+        emptyMsg.textContent = "Open any article and press Ctrl+Alt+R to view it here.";
+        body.replaceChildren(emptyMsg);
+      }
+    }
+
     window.__rpReceive = (msg) => {
       if (msg.event === "reader_data") {
         if (msg.prefs) applyPrefs(msg.prefs);
-        if (msg.article) {
-          $("art-title").textContent = msg.article.title || "Untitled Article";
-          $("art-meta").textContent = [msg.article.site_name, msg.article.byline].filter(Boolean).join(" · ");
-          $("art-body").innerHTML = msg.article.content_html || "<p>No readable content found.</p>";
-        } else {
-          $("art-title").textContent = "Reader Mode";
-          $("art-body").innerHTML = "<p>Open any article and press Ctrl+Alt+R to view it here.</p>";
-        }
+        renderArticle(msg.article || null);
       }
     };
     send({ cmd: "get_reader_article" });

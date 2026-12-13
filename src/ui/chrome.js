@@ -150,7 +150,7 @@
     const wsDot = $("workspace-dot");
     const wsLabel = $("workspace-label");
     if (ws) {
-      wsDot.style.background = ws.color;
+      wsDot.style.background = sanitizeColor(ws.color);
       wsLabel.textContent = ws.name;
     } else if (state.active_workspace === "goon_corner") {
       wsDot.style.background = "#c084fc";
@@ -313,7 +313,7 @@
     if (grp) {
       const bar = document.createElement("div");
       bar.className = "tab-group-bar";
-      bar.style.background = grp.color;
+      bar.style.background = sanitizeColor(grp.color);
       el.appendChild(bar);
     } else if (tab.group_id === "goon_corner") {
       const bar = document.createElement("div");
@@ -441,7 +441,7 @@
         if (!items || items.length === 0) continue;
         const hdr = document.createElement("div");
         hdr.className = "vert-group-header";
-        hdr.innerHTML = `<span class="vert-group-dot" style="background:${grp.color}"></span><span>${escapeHtml(grp.name)} (${items.length})</span>`;
+        hdr.innerHTML = `<span class="vert-group-dot" style="background:${sanitizeColor(grp.color)}"></span><span>${escapeHtml(grp.name)} (${items.length})</span>`;
         vert.appendChild(hdr);
         items.forEach(({ tab, idx }) => {
           const isNew = initialRenderDone && !knownTabIds.has(tab.id);
@@ -629,7 +629,7 @@
       const row = document.createElement("div");
       row.className = "ac-row" + (i === acSelected ? " selected" : "");
       row.innerHTML = `
-        <span class="ac-kind ${item.kind}">${escapeHtml(item.kind.replace("_", " "))}</span>
+        <span class="ac-kind ${escapeHtml(item.kind)}">${escapeHtml(item.kind.replace("_", " "))}</span>
         <div class="ac-text">
           <div class="ac-title">${escapeHtml(item.title)}</div>
           <div class="ac-sub">${escapeHtml(item.subtitle)}</div>
@@ -794,7 +794,7 @@
     (state.groups || []).forEach((g) => {
       items.push({
         label: `Move to "${g.name}"`,
-        color: g.color,
+        color: sanitizeColor(g.color),
         payload: { cmd: "assign_tab_group", tab_id: tab.id, group_id: g.id },
       });
     });
@@ -899,7 +899,7 @@
       },
       ...(state?.groups || []).map((g) => ({
         label: g.name,
-        color: g.color,
+        color: sanitizeColor(g.color),
         kbd: (state?.active_workspace || null) === g.id ? "Active" : "",
         payload: { cmd: "switch_workspace", workspace_id: g.id },
       })),
@@ -1071,7 +1071,7 @@
     (state?.groups || []).forEach((g) => {
       const row = document.createElement("div");
       row.className = "group-row";
-      row.innerHTML = `<span style="display:flex;align-items:center;gap:8px;"><span class="vert-group-dot" style="background:${g.color}"></span>${escapeHtml(g.name)}</span><span style="color:var(--text-muted);font-size:11px;">Container: ${escapeHtml(g.id)}</span>`;
+      row.innerHTML = `<span style="display:flex;align-items:center;gap:8px;"><span class="vert-group-dot" style="background:${sanitizeColor(g.color)}"></span>${escapeHtml(g.name)}</span><span style="color:var(--text-muted);font-size:11px;">Container: ${escapeHtml(g.id)}</span>`;
       list.appendChild(row);
     });
     openModal("modal-groups");
@@ -1096,11 +1096,24 @@
   }
 
   function escapeHtml(s) {
-    return String(s || "")
+    return String(s ?? "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function sanitizeColor(c) {
+    const val = String(c ?? "").trim();
+    if (
+      /^#[0-9a-fA-F]{3,8}$/.test(val) ||
+      /^var\(--[a-zA-Z0-9_-]+\)$/.test(val) ||
+      /^[a-zA-Z]{1,24}$/.test(val)
+    ) {
+      return val;
+    }
+    return "var(--rp-accent)";
   }
 
   // Frameless Window Drag, Double-Click Maximize, Caption Controls, & 8-Way Resize
