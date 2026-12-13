@@ -119,29 +119,23 @@ pub fn set_webview_low_memory(wv: &WebView, low: bool) {
 }
 
 #[cfg(target_os = "windows")]
-fn memory_saver_browser_args(block_autoplay: bool, max_loaded_tabs: usize) -> String {
-    let proc_limit = match max_loaded_tabs {
-        1..=2 => 2,
-        3..=4 => 3,
-        _ => 4,
-    };
-    let mut args = format!(
-        "--renderer-process-limit={proc_limit} \
+fn memory_saver_browser_args(block_autoplay: bool, _max_loaded_tabs: usize) -> String {
+    // Keep browser args consistent across runs so WebView2 reuses the same user data environment & cookies reliably
+    let mut args = String::from(
+        "--renderer-process-limit=3 \
          --process-per-site \
          --js-flags=\"--max-old-space-size=256 --optimize-for-size\" \
          --disk-cache-size=33554432 \
          --media-cache-size=16777216 \
          --disable-features=BackForwardCache,Prerender2,OptimizationHints,Translate,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,CalculateNativeWinOcclusion \
          --enable-features=AutomaticLazyFrameLoading,LazyImageLoading,IntensiveWakeUpThrottling,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes \
-         --disable-background-networking \
          --disable-extensions \
          --disable-sync \
          --disable-component-update \
          --disable-domain-reliability \
          --disable-breakpad \
          --disable-speech-api \
-         --disable-gpu-shader-disk-cache \
-         --no-pings"
+         --no-pings",
     );
     if block_autoplay {
         args.push_str(" --autoplay-policy=document-user-activation-required");

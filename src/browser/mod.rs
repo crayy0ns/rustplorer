@@ -424,6 +424,8 @@ impl BrowserApp {
         self.windows.remove(&window_id);
         self.modifiers.remove(&window_id);
         if self.windows.is_empty() {
+            // Allow WebView2 child controllers to flush cookies/storage SQLite journals before exit
+            std::thread::sleep(std::time::Duration::from_millis(280));
             self.shutdown_cleanly();
             self.should_exit = true;
         }
@@ -1516,11 +1518,13 @@ impl BrowserApp {
                 modal_open,
                 dropdown_height,
                 find_bar_open,
+                right_overlay_width,
             } => {
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.overlay.modal_open = modal_open;
                     win.overlay.dropdown_height = dropdown_height;
                     win.overlay.find_bar_open = find_bar_open;
+                    win.overlay.right_overlay_width = right_overlay_width;
                     let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
                     win.relayout(&cfg);
                 }

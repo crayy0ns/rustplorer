@@ -549,7 +549,7 @@ body.theme-light .win-ctrl-btn:hover {
   align-items: center;
   justify-content: center;
   pointer-events: none;
-  animation: badgePop 0.2s var(--ease-spring);
+  transition: transform 0.14s var(--ease-out), opacity 0.14s ease;
 }
 .accent-badge { background: var(--rp-accent); color: #fff; }
 .ram-badge { background: #2563eb; color: #fff; }
@@ -644,7 +644,7 @@ body.theme-light .win-ctrl-btn:hover {
 }
 .omnibox-icon-btn:hover { background: var(--bg-tab-hover); color: var(--text-primary); }
 .omnibox-icon-btn:active { transform: scale(0.88); }
-.omnibox-icon-btn.starred { color: #fbbf24; animation: starPop 0.32s var(--ease-spring); }
+.omnibox-icon-btn.starred { color: #fbbf24; }
 .omnibox-icon-btn.active { color: var(--rp-accent); }
 .security-btn.insecure { color: #f87171; }
 .security-btn.secure { color: #34d399; }
@@ -873,8 +873,7 @@ body.layout-vertical .app-menu { top: 44px; }
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.58);
-  backdrop-filter: blur(4px);
+  background: rgba(0, 0, 0, 0.56);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -979,7 +978,13 @@ body.layout-vertical .app-menu { top: 44px; }
 body.compact-hidden #tab-bar-horizontal,
 body.compact-hidden #nav-toolbar,
 body.compact-hidden #bookmarks-bar,
-body.compact-hidden #tab-sidebar-vertical {
+body.compact-hidden #tab-sidebar-vertical,
+body.is-fullscreen #tab-bar-horizontal,
+body.is-fullscreen #nav-toolbar,
+body.is-fullscreen #bookmarks-bar,
+body.is-fullscreen #tab-sidebar-vertical,
+body.is-fullscreen #notes-panel,
+body.is-fullscreen #compact-hover-zone {
   display: none !important;
 }
 

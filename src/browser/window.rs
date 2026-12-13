@@ -28,6 +28,7 @@ pub struct OverlayState {
     pub modal_open: bool,
     pub dropdown_height: u32,
     pub find_bar_open: bool,
+    pub right_overlay_width: u32,
 }
 
 /// Manages a single browser window, its Chrome WebView, and its per-tab content WebViews.
@@ -55,6 +56,7 @@ pub struct BrowserWindow {
     pub live_ram_mb: usize,
     pub live_process_count: usize,
     pub is_fullscreen: bool,
+    pub was_maximized_before_fs: bool,
 }
 
 impl BrowserWindow {
@@ -131,17 +133,30 @@ impl BrowserWindow {
             live_ram_mb: mem.total_mb,
             live_process_count: mem.process_count,
             is_fullscreen: false,
+            was_maximized_before_fs: false,
         })
     }
 
-    /// Toggles native OS borderless fullscreen and forces content WebView bounds edge-to-edge.
+    /// Toggles native OS borderless fullscreen (unmaximizing first on Windows) and forces content edge-to-edge.
     pub fn set_fullscreen(&mut self, active: bool, config: &AppConfig) {
         if self.is_fullscreen == active {
             return;
         }
         self.is_fullscreen = active;
-        self.window
-            .set_fullscreen(if active { Some(Fullscreen::Borderless(None)) } else { None });
+        if active {
+            self.was_maximized_before_fs = self.window.is_maximized();
+            if self.was_maximized_before_fs {
+                self.window.set_maximized(false);
+            }
+            self.window
+                .set_fullscreen(Some(Fullscreen::Borderless(None)));
+        } else {
+            self.window.set_fullscreen(None);
+            if self.was_maximized_before_fs {
+                self.window.set_maximized(true);
+                self.was_maximized_before_fs = false;
+            }
+        }
         self.relayout(config);
     }
 
@@ -172,7 +187,8 @@ impl BrowserWindow {
         let dropdown_h = self.overlay.dropdown_height as f64;
         let is_max = self.window.is_maximized();
         let frame_pad = if is_max { 0.0 } else { 4.0 };
-        let notes_w = if self.notes_panel_open { 320.0 } else { 0.0 };
+        let notes_w: f64 = if self.notes_panel_open { 320.0 } else { 0.0 };
+        let right_reserve = notes_w.max(self.overlay.right_overlay_width as f64);
 
         let (left_x, base_top_y) = if self.compact_mode && !self.compact_reveal {
             (frame_pad, 6.0)
@@ -187,7 +203,7 @@ impl BrowserWindow {
         };
 
         let top_y = (base_top_y + find_h + dropdown_h).min(win_h - 40.0);
-        let content_w = (win_w - left_x - frame_pad - notes_w).max(100.0);
+        let content_w = (win_w - left_x - frame_pad - right_reserve).max(100.0);
         let content_h = (win_h - top_y - frame_pad).max(40.0);
 
         Rect {
@@ -731,6 +747,7 @@ impl BrowserWindow {
             live_ram_mb: self.live_ram_mb,
             live_process_count: self.live_process_count,
             lazy_background_tabs: config.tabs.lazy_background_tabs,
+            is_fullscreen: self.is_fullscreen,
         };
 
         self.push_host_event(None, &HostEvent::StateSync { state: snap });

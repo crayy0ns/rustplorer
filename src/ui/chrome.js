@@ -12,9 +12,11 @@
   let findBarOpen = false;
   let modalOpen = false;
   let dropdownHeight = 0;
+  let rightOverlayWidth = 0;
   let dragTabId = null;
   let knownTabIds = new Set();
   let initialRenderDone = false;
+  let lastActiveTabId = null;
   let notesData = [];
   let activeNoteId = null;
   let paletteItems = [];
@@ -46,6 +48,7 @@
       modal_open: modalOpen,
       dropdown_height: dropdownHeight,
       find_bar_open: findBarOpen,
+      right_overlay_width: rightOverlayWidth,
     });
   }
 
@@ -78,6 +81,7 @@
     document.body.classList.add(`theme-${state.theme || "dark"}`);
     document.body.classList.toggle("is-private", !!state.is_private);
     document.body.classList.toggle("is-maximized", !!state.is_maximized);
+    document.body.classList.toggle("is-fullscreen", !!state.is_fullscreen);
     const isVert = state.tab_layout === "vertical";
     document.body.classList.toggle("layout-vertical", isVert);
     document.body.classList.toggle("layout-horizontal", !isVert);
@@ -332,9 +336,10 @@
         horiz.appendChild(node);
       });
       horiz.scrollLeft = prevScroll;
-      if (activeNode) {
+      if (activeNode && state.active_tab_id !== lastActiveTabId) {
         activeNode.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
+      lastActiveTabId = state.active_tab_id;
       requestAnimationFrame(updateTabOverflowButtons);
     } else {
       const grouped = new Map();
@@ -557,8 +562,13 @@
     $("tab-context-menu").classList.add("hidden");
     $("history-popup").classList.add("hidden");
     $("workspace-menu").classList.add("hidden");
-    if (!$("modal-backdrop").classList.contains("hidden")) return;
-    if (modalOpen) {
+    const needSync = rightOverlayWidth !== 0 || modalOpen;
+    rightOverlayWidth = 0;
+    if (!$("modal-backdrop").classList.contains("hidden")) {
+      if (needSync) syncOverlay();
+      return;
+    }
+    if (needSync) {
       modalOpen = false;
       syncOverlay();
     }
@@ -570,6 +580,7 @@
     $("tab-context-menu").classList.add("hidden");
     $("history-popup").classList.add("hidden");
     $("workspace-menu").classList.add("hidden");
+    rightOverlayWidth = 0;
     document.querySelectorAll(".modal-card").forEach((c) => c.classList.add("hidden"));
     $(cardId).classList.remove("hidden");
     $("modal-backdrop").classList.remove("hidden");
@@ -1197,7 +1208,8 @@
     const menu = $("app-menu");
     const willOpen = menu.classList.contains("hidden");
     menu.classList.toggle("hidden", !willOpen);
-    modalOpen = willOpen;
+    modalOpen = false;
+    rightOverlayWidth = willOpen ? 296 : 0;
     syncOverlay();
   });
 
@@ -1206,6 +1218,7 @@
       const action = btn.dataset.menu;
       $("app-menu").classList.add("hidden");
       modalOpen = false;
+      rightOverlayWidth = 0;
       syncOverlay();
       switch (action) {
         case "command_palette": openCommandPalette(); break;

@@ -188,6 +188,8 @@ pub enum ChromeCommand {
         modal_open: bool,
         dropdown_height: u32,
         find_bar_open: bool,
+        #[serde(default)]
+        right_overlay_width: u32,
     },
     RequestStateSync,
     WindowDrag,
@@ -442,6 +444,7 @@ pub struct ChromeStateSnapshot {
     pub live_ram_mb: usize,
     pub live_process_count: usize,
     pub lazy_background_tabs: bool,
+    pub is_fullscreen: bool,
 }
 
 /// Events pushed from Rust host to the chrome WebView or internal `about:` pages.

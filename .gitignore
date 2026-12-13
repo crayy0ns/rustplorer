@@ -4,6 +4,15 @@
 /*.exe
 /*.dll
 /*.zip
+/*.apk
+
+# Android build & local SDK config
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+*.apk
+*.aab
 
 # Local SQLite databases & journals
 *.db

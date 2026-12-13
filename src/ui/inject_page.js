@@ -172,12 +172,43 @@
   }
 
   // Sync HTML5 video/element fullscreen (including inside embedded iframes) with OS window fullscreen
-  const reportFullscreen = () => {
-    const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  const reportFullscreen = (forced) => {
+    const active =
+      typeof forced === "boolean"
+        ? forced
+        : Boolean(
+            document.fullscreenElement ||
+              document.webkitFullscreenElement ||
+              document.mozFullScreenElement
+          );
     post({ cmd: "page_fullscreen", active });
   };
-  document.addEventListener("fullscreenchange", reportFullscreen);
-  document.addEventListener("webkitfullscreenchange", reportFullscreen);
+  document.addEventListener("fullscreenchange", () => reportFullscreen());
+  document.addEventListener("webkitfullscreenchange", () => reportFullscreen());
+  document.addEventListener("mozfullscreenchange", () => reportFullscreen());
+  document.addEventListener("webkitbeginfullscreen", () => reportFullscreen(true), true);
+  document.addEventListener("webkitendfullscreen", () => reportFullscreen(false), true);
+
+  if (Element.prototype.requestFullscreen) {
+    const origReqFs = Element.prototype.requestFullscreen;
+    Element.prototype.requestFullscreen = function () {
+      const p = origReqFs.apply(this, arguments);
+      if (p && typeof p.then === "function") {
+        p.then(() => reportFullscreen(true)).catch(() => {});
+      }
+      return p;
+    };
+  }
+  if (Document.prototype.exitFullscreen) {
+    const origExitFs = Document.prototype.exitFullscreen;
+    Document.prototype.exitFullscreen = function () {
+      const p = origExitFs.apply(this, arguments);
+      if (p && typeof p.then === "function") {
+        p.then(() => reportFullscreen(false)).catch(() => {});
+      }
+      return p;
+    };
+  }
 
   // Only run UI/meta/media/navigation/shortcut hooks in the top frame!
   if (!isTopFrame) {
