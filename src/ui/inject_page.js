@@ -171,6 +171,14 @@
     }
   }
 
+  // Sync HTML5 video/element fullscreen (including inside embedded iframes) with OS window fullscreen
+  const reportFullscreen = () => {
+    const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    post({ cmd: "page_fullscreen", active });
+  };
+  document.addEventListener("fullscreenchange", reportFullscreen);
+  document.addEventListener("webkitfullscreenchange", reportFullscreen);
+
   // Only run UI/meta/media/navigation/shortcut hooks in the top frame!
   if (!isTopFrame) {
     if (document.readyState === "loading") {
@@ -641,6 +649,7 @@
     const low = k.length === 1 ? k.toLowerCase() : k;
     const isBrowserCombo =
       k === "F12" ||
+      k === "F11" ||
       k === "F9" ||
       ((e.ctrlKey || e.metaKey) &&
         [

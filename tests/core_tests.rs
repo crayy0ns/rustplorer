@@ -607,4 +607,9 @@ fn test_tab_index_mute_and_copy_clean_url_shortcuts() {
     assert_eq!(map.match_js(true, false, false, "1"), Some(ShortcutAction::SelectTabIndex(1)));
     assert_eq!(map.match_js(true, false, false, "5"), Some(ShortcutAction::SelectTabIndex(5)));
     assert_eq!(map.match_js(true, false, false, "9"), Some(ShortcutAction::SelectTabIndex(9)));
+    assert_eq!(map.match_js(false, false, false, "F11"), Some(ShortcutAction::ToggleFullscreen));
+    assert!(is_command_allowed_from_content(
+        &ChromeCommand::PageFullscreen { active: true },
+        false
+    ));
 }

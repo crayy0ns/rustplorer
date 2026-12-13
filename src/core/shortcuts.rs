@@ -44,6 +44,7 @@ pub enum ShortcutAction {
     CopyCleanUrl,
     ToggleMuteActiveTab,
     SelectTabIndex(usize),
+    ToggleFullscreen,
 }
 
 impl ShortcutAction {
@@ -97,6 +98,7 @@ impl ShortcutAction {
             "select_tab_7" => Some(Self::SelectTabIndex(7)),
             "select_tab_8" => Some(Self::SelectTabIndex(8)),
             "select_tab_9" => Some(Self::SelectTabIndex(9)),
+            "toggle_fullscreen" => Some(Self::ToggleFullscreen),
             _ => None,
         }
     }

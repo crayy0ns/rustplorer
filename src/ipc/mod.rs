@@ -317,6 +317,10 @@ pub enum ChromeCommand {
         id: i64,
     },
     CopyCleanUrl,
+    PageFullscreen {
+        active: bool,
+    },
+    ToggleFullscreen,
 }
 
 /// Returns true only when the IPC message originates from a trusted internal `about:*` / `rustplorer://about/*` page.
@@ -355,7 +359,8 @@ pub fn is_command_allowed_from_content(cmd: &ChromeCommand, is_internal: bool) -
         | ChromeCommand::PageReaderExtracted { .. }
         | ChromeCommand::PageRegionSelected { .. }
         | ChromeCommand::PageShortcut { .. }
-        | ChromeCommand::PageToast { .. } => true,
+        | ChromeCommand::PageToast { .. }
+        | ChromeCommand::PageFullscreen { .. } => true,
         ChromeCommand::PageSpaNav { url, .. } => is_safe_web_link_url(url, is_internal),
         ChromeCommand::OpenLinkInTab { url, .. } => is_safe_web_link_url(url, is_internal),
         ChromeCommand::OpenLinkInSplit { url } => is_safe_web_link_url(url, is_internal),

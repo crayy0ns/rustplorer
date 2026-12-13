@@ -2001,6 +2001,21 @@ impl BrowserApp {
                     }
                 }
             }
+            ChromeCommand::PageFullscreen { active } => {
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.set_fullscreen(active, &cfg);
+                }
+                self.sync_window(window_id);
+            }
+            ChromeCommand::ToggleFullscreen => {
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    let next = !win.is_fullscreen;
+                    win.set_fullscreen(next, &cfg);
+                }
+                self.sync_window(window_id);
+            }
             _ => {}
         }
     }
@@ -2264,6 +2279,9 @@ impl BrowserApp {
                         target,
                     );
                 }
+            }
+            ShortcutAction::ToggleFullscreen => {
+                self.handle_chrome_command(window_id, None, ChromeCommand::ToggleFullscreen, target);
             }
         }
     }

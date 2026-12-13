@@ -1420,10 +1420,10 @@
     }
     const k = e.key;
     const low = k.length === 1 ? k.toLowerCase() : k;
-    if (e.ctrlKey || e.metaKey || e.altKey || k === "F12" || k === "F9") {
+    if (e.ctrlKey || e.metaKey || e.altKey || k === "F12" || k === "F11" || k === "F9") {
       if (
-        ["t", "w", "n", "p", "a", "l", "r", "f", "d", "b", "h", "j", "k", "o", "s", "e", "m", "g", "c", "u", "1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "+", "=", "-", "0", "Tab", "ArrowLeft", "ArrowRight", "Home", "F12", "F9", "i"].includes(low) ||
-        ["ArrowLeft", "ArrowRight", "Home", "F12", "F9", "Tab"].includes(k)
+        ["t", "w", "n", "p", "a", "l", "r", "f", "d", "b", "h", "j", "k", "o", "s", "e", "m", "g", "c", "u", "1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "+", "=", "-", "0", "Tab", "ArrowLeft", "ArrowRight", "Home", "F12", "F11", "F9", "i"].includes(low) ||
+        ["ArrowLeft", "ArrowRight", "Home", "F12", "F11", "F9", "Tab"].includes(k)
       ) {
         const isEditable = e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA";
         if (!(isEditable && ["a", "c", "v", "x", "z"].includes(low) && !e.shiftKey && !e.altKey)) {

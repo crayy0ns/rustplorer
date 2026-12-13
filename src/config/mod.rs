@@ -376,6 +376,7 @@ pub fn default_shortcuts() -> HashMap<String, String> {
         ("select_tab_7", "Ctrl+7"),
         ("select_tab_8", "Ctrl+8"),
         ("select_tab_9", "Ctrl+9"),
+        ("toggle_fullscreen", "F11"),
     ];
     pairs
         .into_iter()

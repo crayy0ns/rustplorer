@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use tao::dpi::LogicalSize;
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
-use tao::window::{Icon, ResizeDirection, Window, WindowBuilder, WindowId};
+use tao::window::{Fullscreen, Icon, ResizeDirection, Window, WindowBuilder, WindowId};
 use tracing::warn;
 use url::Url;
 use wry::dpi::{LogicalPosition, LogicalSize as WryLogicalSize};
@@ -54,6 +54,7 @@ pub struct BrowserWindow {
     pub cached_active_force_dark: bool,
     pub live_ram_mb: usize,
     pub live_process_count: usize,
+    pub is_fullscreen: bool,
 }
 
 impl BrowserWindow {
@@ -129,7 +130,19 @@ impl BrowserWindow {
             cached_active_force_dark: false,
             live_ram_mb: mem.total_mb,
             live_process_count: mem.process_count,
+            is_fullscreen: false,
         })
+    }
+
+    /// Toggles native OS borderless fullscreen and forces content WebView bounds edge-to-edge.
+    pub fn set_fullscreen(&mut self, active: bool, config: &AppConfig) {
+        if self.is_fullscreen == active {
+            return;
+        }
+        self.is_fullscreen = active;
+        self.window
+            .set_fullscreen(if active { Some(Fullscreen::Borderless(None)) } else { None });
+        self.relayout(config);
     }
 
     /// Computes exact content WebView bounds in logical pixels, accounting for layout and overlays.
@@ -138,6 +151,13 @@ impl BrowserWindow {
         let size = self.window.inner_size().to_logical::<f64>(scale);
         let win_w = size.width.max(300.0);
         let win_h = size.height.max(240.0);
+
+        if self.is_fullscreen {
+            return Rect {
+                position: LogicalPosition::new(0.0, 0.0).into(),
+                size: WryLogicalSize::new(win_w, win_h).into(),
+            };
+        }
 
         let bookmarks_h = if config.appearance.show_bookmarks_bar {
             30.0
