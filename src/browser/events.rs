@@ -96,4 +96,8 @@ pub enum AppEvent {
         window_id: WindowId,
         popup_window_id: WindowId,
     },
+    RevealTabIfReady {
+        window_id: WindowId,
+        tab_id: TabId,
+    },
 }

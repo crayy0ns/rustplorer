@@ -669,6 +669,12 @@ impl BrowserApp {
                 if url_changed {
                     self.refresh_bookmarks_cache(window_id);
                 }
+                if is_finished {
+                    let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.mark_tab_first_paint_ready(&tab_id, &cfg);
+                    }
+                }
                 if is_active_or_split || url_changed || is_finished {
                     self.sync_window(window_id);
                 }
@@ -1028,6 +1034,12 @@ impl BrowserApp {
             } => {
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.show_menu_popup(popup_window_id);
+                }
+            }
+            AppEvent::RevealTabIfReady { window_id, tab_id } => {
+                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.mark_tab_first_paint_ready(&tab_id, &cfg);
                 }
             }
         }
@@ -1490,9 +1502,6 @@ impl BrowserApp {
                             win.tab_view_states.remove(&tab_id);
                             let cfg = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
                             let bounds = win.content_bounds(&cfg);
-                            let visible = (is_active || is_split)
-                                && !win.overlay.modal_open
-                                && !win.panic_active;
                             if let Ok(wv) = crate::browser::webview_host::build_tab_webview(
                                 &win.window,
                                 win.id,
@@ -1502,7 +1511,7 @@ impl BrowserApp {
                                 false,
                                 tab.is_muted,
                                 bounds,
-                                visible,
+                                false,
                                 &mut win.ctx_pool,
                                 self.config.clone(),
                                 self.nav_policy.clone(),
@@ -1513,8 +1522,13 @@ impl BrowserApp {
                             ) {
                                 let _ = wv.zoom(tab.zoom_level);
                                 let low = !(is_active || is_split) || win.panic_active || win.is_minimized;
-                                crate::browser::webview_host::set_webview_low_memory(&wv, low);
-                                win.tab_webviews.insert(tab.id, wv);
+                                win.register_tab_webview(
+                                    tab.id,
+                                    wv,
+                                    bounds,
+                                    low,
+                                    self.proxy.clone(),
+                                );
                             }
                             win.enforce_ram_budget(cfg.tabs.max_loaded_tabs);
                             win.relayout(&cfg);
@@ -2263,6 +2277,12 @@ impl BrowserApp {
                 let target_tab_id = source_tab_id.clone().unwrap_or(tab_id);
                 let mut changed = false;
                 let mut hist_update = None;
+                if dom_ready == Some(true) {
+                    let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.mark_tab_first_paint_ready(&target_tab_id, &cfg);
+                    }
+                }
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     let mut skip_hist = win.is_private;
                     if let Some(tab) = win.tabs.get_tab_mut(&target_tab_id) {

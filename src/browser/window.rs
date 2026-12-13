@@ -59,6 +59,7 @@ pub struct TabViewState {
     last_bounds: Option<RectKey>,
     last_visible: Option<bool>,
     last_low_memory: Option<bool>,
+    awaiting_first_paint: bool,
 }
 
 /// Manages a single browser window, its Chrome WebView, and its per-tab content WebViews.
@@ -386,9 +387,12 @@ impl BrowserWindow {
             for (tid, wv) in &self.tab_webviews {
                 let is_left = active_id.as_deref() == Some(tid.as_str());
                 let is_right = tid.as_str() == split_id.as_str();
-                let show = (is_left || is_right) && !self.overlay.modal_open && !self.panic_active;
                 let low = !(is_left || is_right) || self.panic_active || self.is_minimized;
                 let st = self.tab_view_states.entry(tid.clone()).or_default();
+                let show = (is_left || is_right)
+                    && !self.overlay.modal_open
+                    && !self.panic_active
+                    && !st.awaiting_first_paint;
                 if show {
                     let (target_rect, target_key) = if is_left {
                         (left_rect, left_key)
@@ -414,9 +418,12 @@ impl BrowserWindow {
             let content_key = RectKey::from_rect(&content_rect, scale);
             for (tid, wv) in &self.tab_webviews {
                 let is_active = active_id.as_deref() == Some(tid.as_str());
-                let should_show = is_active && !self.overlay.modal_open && !self.panic_active;
                 let low = !is_active || self.panic_active || self.is_minimized;
                 let st = self.tab_view_states.entry(tid.clone()).or_default();
+                let should_show = is_active
+                    && !self.overlay.modal_open
+                    && !self.panic_active
+                    && !st.awaiting_first_paint;
                 if should_show && st.last_bounds != Some(content_key) {
                     let _ = wv.set_bounds(content_rect);
                     st.last_bounds = Some(content_key);
@@ -457,8 +464,6 @@ impl BrowserWindow {
         }
 
         let bounds = self.content_bounds(&cfg_snap);
-        let visible = make_active && !self.overlay.modal_open && !self.panic_active;
-
         let wv = build_tab_webview(
             &self.window,
             self.id,
@@ -468,14 +473,14 @@ impl BrowserWindow {
             self.is_private,
             false,
             bounds,
-            visible,
+            false,
             &mut self.ctx_pool,
             config,
             nav_policy,
             user_content_css,
             self.shortcut_map.clone(),
             self.has_dismissable_overlay.clone(),
-            proxy,
+            proxy.clone(),
         )?;
 
         let low_mem = !make_active || self.panic_active || self.is_minimized;
@@ -485,8 +490,9 @@ impl BrowserWindow {
             tab_id.clone(),
             TabViewState {
                 last_bounds: Some(RectKey::from_rect(&bounds, scale)),
-                last_visible: Some(visible),
+                last_visible: Some(false),
                 last_low_memory: Some(low_mem),
+                awaiting_first_paint: true,
             },
         );
         self.tab_webviews.insert(tab_id.clone(), wv);
@@ -497,6 +503,7 @@ impl BrowserWindow {
             }
             self.hide_inactive_tabs(&tab_id);
         }
+        Self::spawn_tab_reveal_fallback(proxy, self.id, tab_id.clone());
         self.enforce_ram_budget(cfg_snap.tabs.max_loaded_tabs);
         Ok(tab_id)
     }
@@ -536,7 +543,7 @@ impl BrowserWindow {
                 user_content_css,
                 self.shortcut_map.clone(),
                 self.has_dismissable_overlay.clone(),
-                proxy,
+                proxy.clone(),
             )?;
             let _ = wv.zoom(tab.zoom_level);
             set_webview_low_memory(&wv, true);
@@ -547,9 +554,11 @@ impl BrowserWindow {
                     last_bounds: Some(RectKey::from_rect(&bounds, scale)),
                     last_visible: Some(false),
                     last_low_memory: Some(true),
+                    awaiting_first_paint: true,
                 },
             );
             self.tab_webviews.insert(tab.id.clone(), wv);
+            Self::spawn_tab_reveal_fallback(proxy, self.id, tab.id);
         }
         if let Some(tab) = self.tabs.get_tab_mut(tab_id) {
             tab.is_sleeping = false;
@@ -585,7 +594,6 @@ impl BrowserWindow {
         if !self.tab_webviews.contains_key(tab_id) {
             if let Some(tab) = self.tabs.get_tab(tab_id).cloned() {
                 let bounds = self.content_bounds(&cfg_snap);
-                let visible = !self.overlay.modal_open && !self.panic_active;
                 let wv = build_tab_webview(
                     &self.window,
                     self.id,
@@ -595,14 +603,14 @@ impl BrowserWindow {
                     self.is_private,
                     tab.is_muted,
                     bounds,
-                    visible,
+                    false,
                     &mut self.ctx_pool,
                     config.clone(),
                     nav_policy,
                     user_content_css,
                     self.shortcut_map.clone(),
                     self.has_dismissable_overlay.clone(),
-                    proxy,
+                    proxy.clone(),
                 )?;
                 let _ = wv.zoom(tab.zoom_level);
                 let scale = self.window.scale_factor();
@@ -610,14 +618,16 @@ impl BrowserWindow {
                     tab.id.clone(),
                     TabViewState {
                         last_bounds: Some(RectKey::from_rect(&bounds, scale)),
-                        last_visible: Some(visible),
+                        last_visible: Some(false),
                         last_low_memory: Some(self.panic_active || self.is_minimized),
+                        awaiting_first_paint: true,
                     },
                 );
                 self.tab_webviews.insert(tab.id.clone(), wv);
                 if let Some(t) = self.tabs.get_tab_mut(tab_id) {
                     t.is_loading = !t.url.starts_with("about:");
                 }
+                Self::spawn_tab_reveal_fallback(proxy, self.id, tab.id);
             }
         }
 
@@ -627,13 +637,56 @@ impl BrowserWindow {
         Ok(())
     }
 
+    pub fn register_tab_webview(
+        &mut self,
+        tab_id: TabId,
+        wv: WebView,
+        bounds: Rect,
+        low_memory: bool,
+        proxy: EventLoopProxy<AppEvent>,
+    ) {
+        set_webview_low_memory(&wv, low_memory);
+        let scale = self.window.scale_factor();
+        self.tab_view_states.insert(
+            tab_id.clone(),
+            TabViewState {
+                last_bounds: Some(RectKey::from_rect(&bounds, scale)),
+                last_visible: Some(false),
+                last_low_memory: Some(low_memory),
+                awaiting_first_paint: true,
+            },
+        );
+        self.tab_webviews.insert(tab_id.clone(), wv);
+        Self::spawn_tab_reveal_fallback(proxy, self.id, tab_id);
+    }
+
+    pub fn spawn_tab_reveal_fallback(
+        proxy: EventLoopProxy<AppEvent>,
+        window_id: WindowId,
+        tab_id: TabId,
+    ) {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            let _ = proxy.send_event(AppEvent::RevealTabIfReady { window_id, tab_id });
+        });
+    }
+
+    pub fn mark_tab_first_paint_ready(&mut self, tab_id: &str, config: &AppConfig) {
+        if let Some(st) = self.tab_view_states.get_mut(tab_id) {
+            if st.awaiting_first_paint {
+                st.awaiting_first_paint = false;
+                self.relayout(config);
+            }
+        }
+    }
+
     fn hide_inactive_tabs(&mut self, active_id: &str) {
         let split_id = self.split_tab_id.clone();
         for (tid, wv) in &self.tab_webviews {
             let keep = tid == active_id || split_id.as_deref() == Some(tid.as_str());
-            let show = keep && !self.overlay.modal_open && !self.panic_active;
             let low = !keep || self.panic_active || self.is_minimized;
             let st = self.tab_view_states.entry(tid.clone()).or_default();
+            let show = keep && !self.overlay.modal_open && !self.panic_active && !st.awaiting_first_paint;
             if st.last_visible != Some(show) {
                 let _ = wv.set_visible(show);
                 st.last_visible = Some(show);
