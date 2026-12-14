@@ -100,6 +100,7 @@ pub struct BrowserWindow {
     pub browser_fullscreen: bool,
     pub page_fullscreen: bool,
     pub was_maximized_before_fs: bool,
+    pub pre_fs_rect: Option<(i32, i32, i32, i32)>,
     pub menu_popup: Option<(Window, WebView)>,
     pub menu_popup_opened_at: Option<std::time::Instant>,
     pub menu_popup_closed_by_blur_at: Option<std::time::Instant>,
@@ -198,6 +199,7 @@ impl BrowserWindow {
             browser_fullscreen: false,
             page_fullscreen: false,
             was_maximized_before_fs: false,
+            pre_fs_rect: None,
             menu_popup: None,
             menu_popup_opened_at: None,
             menu_popup_closed_by_blur_at: None,
@@ -234,18 +236,27 @@ impl BrowserWindow {
             self.overlay.dropdown_height = 0;
             self.overlay.find_bar_open = false;
             self.sync_overlay_flag();
+            let monitor = self.window.current_monitor();
             self.was_maximized_before_fs = self.window.is_maximized();
+            self.pre_fs_rect = capture_window_rect(&self.window);
             if self.was_maximized_before_fs {
                 self.window.set_maximized(false);
             }
             self.window
-                .set_fullscreen(Some(Fullscreen::Borderless(None)));
+                .set_fullscreen(Some(Fullscreen::Borderless(monitor)));
         } else {
             self.window.set_fullscreen(None);
+            let saved_rect = self.pre_fs_rect.take();
             if self.was_maximized_before_fs {
-                self.window.set_maximized(true);
                 self.was_maximized_before_fs = false;
+                if let Some(rect) = saved_rect {
+                    restore_window_rect(&self.window, rect);
+                }
+                self.window.set_maximized(true);
+            } else if let Some(rect) = saved_rect {
+                restore_window_rect(&self.window, rect);
             }
+            self.last_chrome_size = None;
         }
         self.last_maximized = self.window.is_maximized();
         self.relayout(config);
@@ -1424,6 +1435,86 @@ fn apply_win11_dark_mode(window: &Window) {
 
 #[cfg(not(target_os = "windows"))]
 fn apply_win11_dark_mode(_window: &Window) {}
+
+#[cfg(target_os = "windows")]
+fn capture_window_rect(window: &Window) -> Option<(i32, i32, i32, i32)> {
+    #[repr(C)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowRect(hwnd: isize, lp_rect: *mut WinRect) -> i32;
+    }
+    let mut rect = WinRect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let ok = unsafe { GetWindowRect(window.hwnd(), &mut rect) };
+    if ok != 0 && rect.right > rect.left && rect.bottom > rect.top {
+        Some((
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        ))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn capture_window_rect(window: &Window) -> Option<(i32, i32, i32, i32)> {
+    let pos = window.outer_position().ok()?;
+    let size = window.inner_size();
+    Some((pos.x, pos.y, size.width as i32, size.height as i32))
+}
+
+#[cfg(target_os = "windows")]
+fn restore_window_rect(window: &Window, rect: (i32, i32, i32, i32)) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    let (x, y, w, h) = rect;
+    unsafe {
+        SetWindowPos(
+            window.hwnd(),
+            0,
+            x,
+            y,
+            w.max(1),
+            h.max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn restore_window_rect(window: &Window, rect: (i32, i32, i32, i32)) {
+    let (x, y, w, h) = rect;
+    window.set_inner_size(tao::dpi::PhysicalSize::new(
+        w.max(1) as u32,
+        h.max(1) as u32,
+    ));
+    window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
+}
 
 /// Generates a crisp 64x64 anti-aliased RGBA application icon (dark squircle + coral-orange compass ring).
 fn build_app_icon() -> Option<Icon> {
