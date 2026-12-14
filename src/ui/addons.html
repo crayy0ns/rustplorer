@@ -1,5 +1,598 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8" /><title>Add-ons — Rustplorer</title></head>
-<body>Loading...</body>
+<head>
+  <meta charset="UTF-8" />
+  <title>Add-ons &amp; Extensions — Rustplorer</title>
+  <link rel="stylesheet" href="about_pages.css" />
+  <link rel="stylesheet" href="theme.css" />
+  <style>
+    .addons-header-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .addons-header-title svg {
+      width: 22px;
+      height: 22px;
+      color: var(--rp-accent);
+      flex-shrink: 0;
+    }
+    .tab-bar {
+      display: flex;
+      gap: 4px;
+      border-bottom: 1px solid var(--border-subtle);
+      margin-bottom: 18px;
+    }
+    .tab-btn {
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--text-muted);
+      padding: 9px 14px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color 0.12s cubic-bezier(0.2, 0, 0, 1), border-color 0.12s cubic-bezier(0.2, 0, 0, 1);
+    }
+    .tab-btn:hover { color: var(--text-primary); }
+    .tab-btn.active {
+      color: var(--text-primary);
+      border-bottom-color: var(--rp-accent);
+    }
+    .addon-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .addon-card:last-child { border-bottom: none; }
+    .addon-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 8px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      overflow: hidden;
+      color: var(--text-secondary);
+    }
+    .addon-icon img {
+      width: 26px;
+      height: 26px;
+      object-fit: contain;
+    }
+    .addon-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .addon-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 3px;
+    }
+    .addon-name {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .addon-version {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .compat-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-input);
+      color: var(--text-secondary);
+    }
+    .compat-pill.full {
+      color: #34d399;
+      border-color: rgba(52, 211, 153, 0.3);
+      background: rgba(52, 211, 153, 0.1);
+    }
+    .compat-pill.partial {
+      color: #f59e0b;
+      border-color: rgba(245, 158, 11, 0.3);
+      background: rgba(245, 158, 11, 0.1);
+    }
+    :root.theme-light .compat-pill.full,
+    body.theme-light .compat-pill.full { color: #047857; }
+    :root.theme-light .compat-pill.partial,
+    body.theme-light .compat-pill.partial { color: #b45309; }
+    .addon-desc {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-bottom: 4px;
+      word-break: break-word;
+    }
+    .addon-notes {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .addon-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .toggle-switch {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .toggle-switch input {
+      accent-color: var(--rp-accent);
+      width: 16px;
+      height: 16px;
+      cursor: pointer;
+    }
+    .search-bar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .search-bar .input { flex: 1; }
+    .chips-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .chip-btn {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: border-color 0.12s cubic-bezier(0.2, 0, 0, 1), color 0.12s cubic-bezier(0.2, 0, 0, 1), background 0.12s cubic-bezier(0.2, 0, 0, 1);
+    }
+    .chip-btn:hover {
+      border-color: var(--rp-accent);
+      color: var(--text-primary);
+      background: var(--bg-hover);
+    }
+    .status-banner {
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-input);
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-bottom: 14px;
+    }
+    .status-banner.error {
+      border-color: rgba(239, 68, 68, 0.35);
+      color: #f87171;
+    }
+    .compat-note {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      line-height: 1.55;
+    }
+    .compat-note code {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    <div class="page-header">
+      <h1 class="addons-header-title">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.315 8.685a.98.98 0 0 1 .837-.276c.47.07.802.48.968.925a2.501 2.501 0 1 0 3.214-3.214c-.446-.166-.855-.497-.925-.968a.979.979 0 0 1 .276-.837l1.61-1.61a2.404 2.404 0 0 1 1.705-.707c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>
+        Add-ons &amp; Extensions
+      </h1>
+      <div class="actions-row">
+        <button id="btn-install-xpi" class="btn primary">Install .xpi File…</button>
+      </div>
+    </div>
+
+    <div class="tab-bar" role="tablist">
+      <button class="tab-btn active" data-tab="installed" role="tab" aria-selected="true">Installed</button>
+      <button class="tab-btn" data-tab="discover" role="tab" aria-selected="false">Discover (Mozilla Add-ons)</button>
+      <button class="tab-btn" data-tab="direct" role="tab" aria-selected="false">Direct URL</button>
+    </div>
+
+    <div id="status-banner" class="status-banner hidden"></div>
+
+    <section id="panel-installed">
+      <div id="installed-list" class="card" style="padding:0;"></div>
+    </section>
+
+    <section id="panel-discover" class="hidden">
+      <form id="amo-search-form" class="search-bar">
+        <input id="amo-query" class="input" type="text" placeholder="Search Mozilla Add-ons (e.g. Dark Reader, SponsorBlock, Stylus)..." />
+        <button class="btn primary" type="submit">Search</button>
+      </form>
+      <div class="chips-row" id="amo-chips"></div>
+      <div id="amo-results" class="card" style="padding:0;"></div>
+    </section>
+
+    <section id="panel-direct" class="hidden">
+      <div class="card">
+        <h3 style="margin-top:0;">Install from Mozilla Add-ons .xpi URL</h3>
+        <p class="muted" style="margin-top:0;">Paste a direct <code>.xpi</code> download URL from <code>addons.mozilla.org</code> or <code>*.mozilla.net</code>.</p>
+        <form id="direct-url-form" class="search-bar" style="margin-bottom:0;">
+          <input id="direct-xpi-url" class="input" type="url" placeholder="https://addons.mozilla.org/firefox/downloads/file/..." />
+          <button class="btn primary" type="submit">Install from URL</button>
+        </form>
+      </div>
+    </section>
+
+    <div class="card compat-note">
+      <strong>Firefox .xpi WebExtension Support:</strong>
+      Rustplorer supports standard MV2/MV3 <code>.xpi</code> packages with <code>content_scripts</code>, injected CSS, toolbar popups, options pages, and <code>browser.storage.local</code> / <code>browser.runtime</code> / <code>browser.i18n</code> / <code>browser.tabs</code> shims.
+      Extensions relying on Firefox-only privileged background APIs (such as <code>webRequestBlocking</code> or <code>nativeMessaging</code>) are marked <strong>Partial</strong>.
+    </div>
+  </div>
+
+  <script>
+    const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+    const $ = (id) => document.getElementById(id);
+
+    function applyThemeMode(mode) {
+      const m = (mode || getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode") || "dark").trim().replace(/['"]/g, "");
+      document.documentElement.classList.remove("theme-light", "theme-system");
+      document.body.classList.remove("theme-light", "theme-system");
+      if (m === "light") {
+        document.documentElement.classList.add("theme-light");
+        document.body.classList.add("theme-light");
+      } else if (m === "system") {
+        document.documentElement.classList.add("theme-system");
+        document.body.classList.add("theme-system");
+      }
+    }
+    applyThemeMode();
+
+    function showStatus(text, isError) {
+      const b = $("status-banner");
+      if (!text) {
+        b.classList.add("hidden");
+        b.classList.remove("error");
+        b.textContent = "";
+        return;
+      }
+      b.textContent = text;
+      b.classList.toggle("error", !!isError);
+      b.classList.remove("hidden");
+    }
+
+    function makePuzzleSvg() {
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("width", "18");
+      svg.setAttribute("height", "18");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.75");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", "M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.315 8.685a.98.98 0 0 1 .837-.276c.47.07.802.48.968.925a2.501 2.501 0 1 0 3.214-3.214c-.446-.166-.855-.497-.925-.968a.979.979 0 0 1 .276-.837l1.61-1.61a2.404 2.404 0 0 1 1.705-.707c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z");
+      svg.appendChild(p);
+      return svg;
+    }
+
+    function makeIconBox(iconUrl) {
+      const box = document.createElement("div");
+      box.className = "addon-icon";
+      if (iconUrl) {
+        const img = document.createElement("img");
+        img.src = iconUrl;
+        img.alt = "";
+        img.addEventListener("error", () => {
+          box.textContent = "";
+          box.appendChild(makePuzzleSvg());
+        });
+        box.appendChild(img);
+      } else {
+        box.appendChild(makePuzzleSvg());
+      }
+      return box;
+    }
+
+    function switchTab(tabName) {
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        const active = b.dataset.tab === tabName;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      $("panel-installed").classList.toggle("hidden", tabName !== "installed");
+      $("panel-discover").classList.toggle("hidden", tabName !== "discover");
+      $("panel-direct").classList.toggle("hidden", tabName !== "direct");
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      b.addEventListener("click", () => switchTab(b.dataset.tab));
+    });
+
+    const QUICK_CHIPS = [
+      "Dark Reader",
+      "SponsorBlock",
+      "Return YouTube Dislike",
+      "Stylus",
+      "Old Reddit",
+      "Enhancer",
+    ];
+    const chipsRow = $("amo-chips");
+    QUICK_CHIPS.forEach((label) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip-btn";
+      btn.textContent = label;
+      btn.addEventListener("click", () => {
+        $("amo-query").value = label;
+        runAmoSearch(label);
+      });
+      chipsRow.appendChild(btn);
+    });
+
+    function runAmoSearch(query) {
+      const q = (query || "").trim();
+      const root = $("amo-results");
+      root.textContent = "";
+      const loading = document.createElement("div");
+      loading.className = "addon-card muted";
+      loading.textContent = q ? `Searching Mozilla Add-ons for "${q}"…` : "Loading popular add-ons…";
+      root.appendChild(loading);
+      send({ cmd: "search_amo_addons", query: q });
+    }
+
+    function renderInstalled(extensions) {
+      const root = $("installed-list");
+      root.textContent = "";
+      if (!extensions || extensions.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "addon-card muted";
+        empty.textContent = "No extensions installed yet. Click \"Install .xpi File…\" or browse Discover to add one.";
+        root.appendChild(empty);
+        return;
+      }
+      extensions.forEach((ext) => {
+        const card = document.createElement("div");
+        card.className = "addon-card";
+        card.appendChild(makeIconBox(ext.icon_url));
+
+        const body = document.createElement("div");
+        body.className = "addon-body";
+
+        const titleRow = document.createElement("div");
+        titleRow.className = "addon-title-row";
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "addon-name";
+        nameEl.textContent = ext.name || ext.id;
+        titleRow.appendChild(nameEl);
+
+        if (ext.version) {
+          const verEl = document.createElement("span");
+          verEl.className = "addon-version";
+          verEl.textContent = `v${ext.version}`;
+          titleRow.appendChild(verEl);
+        }
+
+        const isPartial = String(ext.compat_status || "").toLowerCase() === "partial";
+        const pill = document.createElement("span");
+        pill.className = `compat-pill ${isPartial ? "partial" : "full"}`;
+        pill.textContent = isPartial ? "Partial" : "Full";
+        if (ext.compat_notes) pill.title = ext.compat_notes;
+        titleRow.appendChild(pill);
+        body.appendChild(titleRow);
+
+        if (ext.description) {
+          const desc = document.createElement("div");
+          desc.className = "addon-desc";
+          desc.textContent = ext.description;
+          body.appendChild(desc);
+        }
+        if (ext.compat_notes) {
+          const notes = document.createElement("div");
+          notes.className = "addon-notes";
+          notes.textContent = ext.compat_notes;
+          body.appendChild(notes);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "addon-actions";
+
+        const toggleLbl = document.createElement("label");
+        toggleLbl.className = "toggle-switch";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = ext.enabled !== false;
+        cb.addEventListener("change", () => {
+          send({ cmd: "toggle_extension", id: ext.id, enabled: cb.checked });
+        });
+        const toggleText = document.createElement("span");
+        toggleText.textContent = cb.checked ? "Enabled" : "Disabled";
+        toggleLbl.appendChild(cb);
+        toggleLbl.appendChild(toggleText);
+        actions.appendChild(toggleLbl);
+
+        if (ext.popup_path) {
+          const popupBtn = document.createElement("button");
+          popupBtn.className = "btn sm";
+          popupBtn.textContent = "Popup";
+          popupBtn.addEventListener("click", () => {
+            const r = popupBtn.getBoundingClientRect();
+            send({ cmd: "open_extension_popup", ext_id: ext.id, x: Math.round(r.left), y: Math.round(r.bottom + 4) });
+          });
+          actions.appendChild(popupBtn);
+        }
+        if (ext.options_path) {
+          const optBtn = document.createElement("button");
+          optBtn.className = "btn sm";
+          optBtn.textContent = "Options";
+          optBtn.addEventListener("click", () => {
+            send({ cmd: "open_extension_options", ext_id: ext.id });
+          });
+          actions.appendChild(optBtn);
+        }
+
+        const rmBtn = document.createElement("button");
+        rmBtn.className = "btn sm danger";
+        rmBtn.textContent = "Remove";
+        rmBtn.addEventListener("click", () => {
+          send({ cmd: "remove_extension", id: ext.id });
+        });
+        actions.appendChild(rmBtn);
+
+        card.appendChild(body);
+        card.appendChild(actions);
+        root.appendChild(card);
+      });
+    }
+
+    function renderAmoResults(results, error) {
+      const root = $("amo-results");
+      root.textContent = "";
+      if (error) {
+        const err = document.createElement("div");
+        err.className = "addon-card";
+        err.style.color = "#f87171";
+        err.textContent = `Search failed: ${error}`;
+        root.appendChild(err);
+        return;
+      }
+      if (!results || results.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "addon-card muted";
+        empty.textContent = "No matching add-ons found on Mozilla Add-ons.";
+        root.appendChild(empty);
+        return;
+      }
+      results.forEach((item) => {
+        const card = document.createElement("div");
+        card.className = "addon-card";
+        card.appendChild(makeIconBox(item.icon_url));
+
+        const body = document.createElement("div");
+        body.className = "addon-body";
+
+        const titleRow = document.createElement("div");
+        titleRow.className = "addon-title-row";
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "addon-name";
+        nameEl.textContent = item.name || item.slug || "Add-on";
+        titleRow.appendChild(nameEl);
+
+        if (item.version) {
+          const verEl = document.createElement("span");
+          verEl.className = "addon-version";
+          verEl.textContent = `v${item.version}`;
+          titleRow.appendChild(verEl);
+        }
+        body.appendChild(titleRow);
+
+        if (item.summary) {
+          const desc = document.createElement("div");
+          desc.className = "addon-desc";
+          desc.textContent = item.summary;
+          body.appendChild(desc);
+        }
+        if (item.author || item.users_count != null || item.rating != null) {
+          const meta = document.createElement("div");
+          meta.className = "addon-notes";
+          const parts = [];
+          if (item.author) parts.push(`By ${item.author}`);
+          if (item.users_count != null) parts.push(`${Number(item.users_count).toLocaleString()} users`);
+          if (item.rating != null) parts.push(`${Number(item.rating).toFixed(1)}/5`);
+          meta.textContent = parts.join(" · ");
+          body.appendChild(meta);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "addon-actions";
+        const installBtn = document.createElement("button");
+        installBtn.className = "btn sm primary";
+        installBtn.textContent = "Install";
+        installBtn.disabled = !item.download_url;
+        installBtn.addEventListener("click", () => {
+          if (!item.download_url) return;
+          installBtn.disabled = true;
+          installBtn.textContent = "Installing…";
+          showStatus(`Downloading and installing ${item.name || "add-on"}…`, false);
+          send({ cmd: "install_amo_addon", download_url: item.download_url });
+        });
+        actions.appendChild(installBtn);
+
+        card.appendChild(body);
+        card.appendChild(actions);
+        root.appendChild(card);
+      });
+    }
+
+    $("btn-install-xpi").addEventListener("click", () => {
+      send({ cmd: "install_xpi_file" });
+    });
+
+    $("amo-search-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      runAmoSearch($("amo-query").value);
+    });
+
+    $("direct-url-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const url = $("direct-xpi-url").value.trim();
+      if (!url) {
+        $("direct-xpi-url").focus();
+        return;
+      }
+      showStatus("Downloading and installing .xpi from URL…", false);
+      send({ cmd: "install_amo_addon", download_url: url });
+    });
+
+    window.__rpReceive = (msg) => {
+      if (msg.event === "config_data" && msg.config) {
+        applyThemeMode(msg.config.appearance?.theme);
+        if (msg.config.appearance?.accent_color) {
+          document.documentElement.style.setProperty("--rp-accent", msg.config.appearance.accent_color);
+        }
+        return;
+      }
+      if (msg.event === "extensions_data") {
+        showStatus("", false);
+        renderInstalled(msg.extensions || []);
+        return;
+      }
+      if (msg.event === "amo_search_results") {
+        renderAmoResults(msg.results || [], msg.error || null);
+        return;
+      }
+      if (msg.event === "toast" && msg.text) {
+        showStatus(msg.text, false);
+      }
+    };
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) send({ cmd: "list_extensions" });
+    });
+
+    renderInstalled([]);
+    renderAmoResults([], null);
+    send({ cmd: "get_config" });
+    send({ cmd: "list_extensions" });
+  </script>
+</body>
 </html>

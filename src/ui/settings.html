@@ -16,12 +16,24 @@
     .shortcut-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
     .shortcut-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--bg-input); padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-subtle); }
     .shortcut-item input { width: 130px; }
+    .accent-picker-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .accent-swatch {
+      width: 24px; height: 24px; border-radius: 999px; border: 2px solid transparent;
+      cursor: pointer; padding: 0; transition: transform 0.12s cubic-bezier(0.2, 0, 0, 1), border-color 0.12s ease;
+    }
+    .accent-swatch:hover { transform: scale(1.1); }
+    .accent-swatch.active { border-color: var(--text-primary); box-shadow: 0 0 0 2px var(--bg-card); }
+    .page-title-icon { display: inline-flex; align-items: center; gap: 10px; }
+    .page-title-icon svg { width: 22px; height: 22px; color: var(--text-secondary); flex-shrink: 0; }
   </style>
 </head>
 <body>
   <div class="page-shell">
     <div class="page-header">
-      <h1>⚙ Settings <span class="muted" style="font-size:14px;">(Synced with config.toml)</span></h1>
+      <h1 class="page-title-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        Settings <span class="muted" style="font-size:13px;font-weight:500;">(Synced with config.toml)</span>
+      </h1>
       <button id="btn-save" class="btn primary">Save Settings</button>
     </div>
 
@@ -52,8 +64,16 @@
         </select>
       </div>
       <div class="setting-row">
-        <div class="setting-label"><strong>Accent Color</strong><span>Primary highlight color for Proton UI</span></div>
-        <input id="accent-color" type="color" />
+        <div class="setting-label"><strong>Accent Color</strong><span>Primary highlight color for Rustplorer UI</span></div>
+        <div class="accent-picker-row">
+          <button type="button" class="accent-swatch" data-accent="#4c8bf5" style="background:#4c8bf5" title="Steel Blue (#4c8bf5)" aria-label="Steel Blue"></button>
+          <button type="button" class="accent-swatch" data-accent="#6b7fd7" style="background:#6b7fd7" title="Slate Indigo (#6b7fd7)" aria-label="Slate Indigo"></button>
+          <button type="button" class="accent-swatch" data-accent="#3d9970" style="background:#3d9970" title="Sage (#3d9970)" aria-label="Sage"></button>
+          <button type="button" class="accent-swatch" data-accent="#c78b3b" style="background:#c78b3b" title="Amber (#c78b3b)" aria-label="Amber"></button>
+          <button type="button" class="accent-swatch" data-accent="#c45c6c" style="background:#c45c6c" title="Rose (#c45c6c)" aria-label="Rose"></button>
+          <button type="button" class="accent-swatch" data-accent="#c96a4b" style="background:#c96a4b" title="Terracotta (#c96a4b)" aria-label="Terracotta"></button>
+          <input id="accent-color" type="color" title="Custom Accent Color" />
+        </div>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Tab Layout</strong><span>Top Horizontal Proton strip or Vertical Sidebar</span></div>
@@ -223,12 +243,13 @@
     function populate(c) {
       cfg = c;
       applyThemeMode(c.appearance.theme);
-      document.documentElement.style.setProperty("--rp-accent", c.appearance.accent_color || "#ff7139");
+      document.documentElement.style.setProperty("--rp-accent", c.appearance.accent_color || "#4c8bf5");
       $("home-page").value = c.general.home_page;
       $("restore-session").checked = c.general.restore_session;
       $("newtab-wallpaper").value = c.general.newtab_wallpaper || "";
       $("theme").value = c.appearance.theme;
-      $("accent-color").value = c.appearance.accent_color || "#ff7139";
+      $("accent-color").value = c.appearance.accent_color || "#4c8bf5";
+      syncAccentSwatches($("accent-color").value);
       $("tab-layout").value = c.appearance.tab_layout;
       $("show-bm-bar").checked = c.appearance.show_bookmarks_bar;
       $("sleep-enabled").checked = c.tabs.sleep_enabled;
@@ -284,6 +305,24 @@
         grid.appendChild(row);
       });
     }
+
+    function syncAccentSwatches(val) {
+      const norm = (val || "").toLowerCase();
+      document.querySelectorAll(".accent-swatch").forEach((b) => {
+        b.classList.toggle("active", b.dataset.accent.toLowerCase() === norm);
+      });
+    }
+    document.querySelectorAll(".accent-swatch").forEach((b) => {
+      b.addEventListener("click", () => {
+        $("accent-color").value = b.dataset.accent;
+        document.documentElement.style.setProperty("--rp-accent", b.dataset.accent);
+        syncAccentSwatches(b.dataset.accent);
+      });
+    });
+    $("accent-color").addEventListener("input", () => {
+      document.documentElement.style.setProperty("--rp-accent", $("accent-color").value);
+      syncAccentSwatches($("accent-color").value);
+    });
 
     function syncDnsUi() {
       const isDoh = $("dns-mode").value === "doh";
@@ -346,7 +385,7 @@
         if (saveInFlight) {
           saveInFlight = false;
           const btn = $("btn-save");
-          btn.textContent = "Saved ✓";
+          btn.textContent = "Saved";
           setTimeout(() => { btn.textContent = "Save Settings"; }, 1800);
         }
       }

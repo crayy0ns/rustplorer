@@ -19,6 +19,7 @@
   let lastActiveTabId = null;
   let lastTabRenderSig = "";
   let lastBookmarksSig = "";
+  let lastExtensionsSig = "";
   let lastMaximizedState = null;
   let lastReloadLoading = null;
   let lastSecMode = "";
@@ -592,6 +593,44 @@
         bmBar.appendChild(btn);
       });
     }
+
+    const extList = $("extensions-list");
+    if (extList) {
+      const exts = state.extensions || [];
+      const extSig = JSON.stringify(exts);
+      if (extSig !== lastExtensionsSig) {
+        lastExtensionsSig = extSig;
+        extList.textContent = "";
+        exts.forEach((ext) => {
+          const btn = document.createElement("button");
+          btn.className = "ext-btn";
+          btn.title = ext.title || ext.name || ext.id;
+          btn.setAttribute("aria-label", ext.title || ext.name || ext.id);
+          if (ext.icon_url) {
+            const img = document.createElement("img");
+            img.src = ext.icon_url;
+            img.alt = "";
+            btn.appendChild(img);
+          } else {
+            const mono = document.createElement("span");
+            mono.className = "ext-btn-mono";
+            mono.textContent = (ext.name || ext.id || "E").trim().charAt(0) || "E";
+            btn.appendChild(mono);
+          }
+          btn.addEventListener("click", () => {
+            if (ext.has_popup) {
+              const r = btn.getBoundingClientRect();
+              send({ cmd: "open_extension_popup", ext_id: ext.id, x: Math.round(r.left), y: Math.round(r.bottom + 4) });
+            } else if (ext.has_options) {
+              send({ cmd: "open_extension_options", ext_id: ext.id });
+            } else {
+              send({ cmd: "new_tab", url: "about:addons", group_id: null, active: true });
+            }
+          });
+          extList.appendChild(btn);
+        });
+      }
+    }
   }
 
   function positionOmniboxDropdown() {
@@ -942,6 +981,7 @@
       { kind: "Command", title: "New Private Window", kbd: "Ctrl+Shift+P", fn: () => send({ cmd: "new_private_window" }) },
       { kind: "Command", title: "Toggle Bookmarks Bar", kbd: "Ctrl+Shift+B", fn: () => send({ cmd: "toggle_bookmarks_bar" }) },
       { kind: "Command", title: "Privacy Check & DNS (about:privacy)", kbd: "", fn: () => send({ cmd: "new_tab", url: "about:privacy", group_id: null, active: true }) },
+      { kind: "Command", title: "Add-ons & Extensions (about:addons)", kbd: "", fn: () => send({ cmd: "new_tab", url: "about:addons", group_id: null, active: true }) },
       { kind: "Command", title: "Open Settings", kbd: "Ctrl+,", fn: () => send({ cmd: "new_tab", url: "about:settings", group_id: null, active: true }) },
       { kind: "Command", title: "Open History", kbd: "Ctrl+H", fn: () => send({ cmd: "new_tab", url: "about:history", group_id: null, active: true }) },
       { kind: "Command", title: "Open Downloads", kbd: "Ctrl+J", fn: () => send({ cmd: "new_tab", url: "about:downloads", group_id: null, active: true }) },
@@ -1293,6 +1333,11 @@
   $("btn-downloads").addEventListener("click", () =>
     send({ cmd: "new_tab", url: "about:downloads", group_id: null })
   );
+  if ($("btn-addons")) {
+    $("btn-addons").addEventListener("click", () =>
+      send({ cmd: "new_tab", url: "about:addons", group_id: null, active: true })
+    );
+  }
   $("btn-tab-search").addEventListener("click", openTabSearchModal);
   $("btn-layout-toggle").addEventListener("click", () => send({ cmd: "toggle_tab_layout" }));
   $("btn-manage-groups").addEventListener("click", openGroupsModal);

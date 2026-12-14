@@ -73,7 +73,7 @@
             ${d.status === "in_progress" ? `<button class="btn sm btn-cancel">Cancel</button>` : ""}
             ${d.status === "completed" ? `<button class="btn sm btn-open">Open File</button><button class="btn sm btn-folder">Show in Folder</button>` : ""}
             ${d.status === "failed" || d.status === "cancelled" ? `<button class="btn sm primary btn-retry">Retry</button>` : ""}
-            <button class="btn sm btn-del" title="Remove from history" aria-label="Remove download">✕</button>
+            <button class="btn sm btn-del" title="Remove from history" aria-label="Remove download"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
           </div>
         `;
         row.querySelector(".list-title").textContent = d.filename;

@@ -133,7 +133,7 @@
 </head>
 <body>
   <div id="pin-gate" class="card pin-gate hidden">
-    <h2>🔒 Goon Corner Locked</h2>
+    <h2 style="display:inline-flex;align-items:center;gap:8px;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Goon Corner Locked</h2>
     <p class="muted">Enter your configured PIN to unlock the private stash.</p>
     <input id="pin-input" class="input" type="password" placeholder="PIN code" style="width:100%;margin-bottom:12px;" />
     <button id="btn-unlock" class="btn primary" style="width:100%;">Unlock</button>
@@ -144,7 +144,7 @@
     <div class="gc-banner">
       <div>
         <div class="gc-title">
-          <h1 style="margin:0;font-size:22px;">🌙 Goon Corner</h1>
+          <h1 style="margin:0;font-size:22px;display:inline-flex;align-items:center;gap:8px;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>Goon Corner</h1>
           <span class="gc-badge">Isolated Container · Zero History</span>
         </div>
         <p class="muted" style="margin:6px 0 0;font-size:12.5px;">
@@ -367,7 +367,7 @@
           <div class="actions-row">
             <button class="btn sm primary open-btn">Stealth Tab</button>
             <button class="btn sm wall-send-btn">To Wall</button>
-            <button class="btn sm danger del-btn">✕</button>
+            <button class="btn sm danger del-btn" title="Remove" aria-label="Remove"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
           </div>
         `;
         row.querySelector(".list-title").textContent = item.title;

@@ -569,7 +569,7 @@
     st.id = "rp-find-style";
     st.textContent = `
       mark.rp-find-match { background: #fde047; color: #111; border-radius: 2px; padding: 0 1px; }
-      mark.rp-find-match.rp-find-active { background: #ff7139; color: #fff; box-shadow: 0 0 0 2px #111, 0 0 0 3.5px #fff; }
+      mark.rp-find-match.rp-find-active { background: #4c8bf5; color: #fff; box-shadow: 0 0 0 2px #111, 0 0 0 3.5px #fff; }
       mark.rp-find-match.rp-find-dim { background: transparent; color: inherit; }
     `;
     (document.head || document.documentElement).appendChild(st);
@@ -716,7 +716,7 @@
       "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,0.32);cursor:crosshair;";
     const box = document.createElement("div");
     box.style.cssText =
-      "position:fixed;border:2px dashed #ff7139;background:rgba(255,113,57,0.14);display:none;pointer-events:none;";
+      "position:fixed;border:2px dashed #4c8bf5;background:rgba(76,139,245,0.14);display:none;pointer-events:none;";
     overlay.appendChild(box);
     document.documentElement.appendChild(overlay);
 
