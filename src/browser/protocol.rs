@@ -26,9 +26,13 @@ pub const ADDONS_HTML: &str = include_str!("../ui/addons.html");
 pub fn resolve_about_to_protocol(url: &str) -> String {
     let lower = url.trim().to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("about:") {
-        let (page, query) = match rest.split_once('?') {
+        let (before_frag, frag) = match rest.split_once('#') {
+            Some((bf, f)) => (bf, Some(f)),
+            None => (rest, None),
+        };
+        let (page, query) = match before_frag.split_once('?') {
             Some((p, q)) => (p.trim(), Some(q)),
-            None => (rest.trim(), None),
+            None => (before_frag.trim(), None),
         };
         let target = match page {
             "" | "newtab" | "home" | "blank" => "rustplorer://about/newtab",
@@ -43,24 +47,49 @@ pub fn resolve_about_to_protocol(url: &str) -> String {
             "addons" | "extensions" => "rustplorer://about/addons",
             _ => "rustplorer://about/newtab",
         };
+        let mut out = target.to_string();
         if let Some(q) = query {
-            return format!("{target}?{q}");
+            out.push('?');
+            out.push_str(q);
         }
-        return target.to_string();
+        if let Some(f) = frag {
+            out.push('#');
+            out.push_str(f);
+        }
+        return out;
     }
     url.to_string()
 }
 
-/// Maps `rustplorer://about/*` (or Windows `http://rustplorer.about/*`) back to clean `about:*` display strings.
+/// Maps `rustplorer://about/*` (or Windows `http://rustplorer.about/*`) back to clean `about:*` display strings,
+/// and normalizes Windows `http(s)://rustplorer.ext/*` to `rustplorer://ext/*`.
 pub fn protocol_to_display_about(url: &str) -> String {
-    let lower = url.to_ascii_lowercase();
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
     let stripped = lower
         .strip_prefix("rustplorer://about/")
         .or_else(|| lower.strip_prefix("http://rustplorer.about/"))
         .or_else(|| lower.strip_prefix("https://rustplorer.about/"));
     if let Some(rest) = stripped {
-        let page = rest.split('?').next().unwrap_or("newtab").trim_end_matches('/');
+        let page = rest
+            .split('#')
+            .next()
+            .unwrap_or(rest)
+            .split('?')
+            .next()
+            .unwrap_or("newtab")
+            .trim_end_matches('/');
+        let page = if page.is_empty() { "newtab" } else { page };
         return format!("about:{page}");
+    }
+    if lower.starts_with("http://rustplorer.ext/") {
+        return format!("rustplorer://ext/{}", &trimmed["http://rustplorer.ext/".len()..]);
+    }
+    if lower.starts_with("https://rustplorer.ext/") {
+        return format!("rustplorer://ext/{}", &trimmed["https://rustplorer.ext/".len()..]);
+    }
+    if lower.starts_with("rustplorer://ext/") {
+        return format!("rustplorer://ext/{}", &trimmed["rustplorer://ext/".len()..]);
     }
     url.to_string()
 }

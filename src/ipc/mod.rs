@@ -416,18 +416,31 @@ pub fn is_safe_web_link_url(url: &str, allow_internal: bool) -> bool {
             };
             let host_low = host.to_ascii_lowercase();
             if is_rustplorer_custom_host(&host_low) {
-                return allow_internal && host_low == "rustplorer.about";
+                return allow_internal
+                    && (host_low == "rustplorer.about" || host_low == "rustplorer.ext");
             }
             true
         }
         "about" => allow_internal,
-        "rustplorer" => allow_internal && parsed.host_str() == Some("about"),
+        "rustplorer" => {
+            allow_internal && matches!(parsed.host_str(), Some("about" | "ext"))
+        }
         _ => false,
     }
 }
 
 fn normalize_internal_about_target(url: &str) -> String {
-    let resolved = crate::browser::protocol::resolve_about_to_protocol(url.trim());
+    let no_frag = url.trim().split('#').next().unwrap_or("").trim();
+    let lower = no_frag.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("rustplorer://ext/")
+        .or_else(|| lower.strip_prefix("http://rustplorer.ext/"))
+        .or_else(|| lower.strip_prefix("https://rustplorer.ext/"))
+    {
+        let clean = rest.split('?').next().unwrap_or(rest).trim_end_matches('/');
+        return format!("rustplorer://ext/{clean}");
+    }
+    let resolved = crate::browser::protocol::resolve_about_to_protocol(no_frag);
     crate::browser::protocol::protocol_to_display_about(&resolved)
 }
 
@@ -444,7 +457,22 @@ pub fn is_allowed_tab_navigation(url: &str, authorized_internal_url: Option<&str
         return false;
     }
     if lower.starts_with("about:") {
-        return lower == "about:blank" || lower == "about:srcdoc";
+        if lower == "about:blank"
+            || lower.starts_with("about:blank#")
+            || lower.starts_with("about:blank?")
+            || lower == "about:srcdoc"
+            || lower.starts_with("about:srcdoc#")
+            || lower.starts_with("about:srcdoc?")
+        {
+            return true;
+        }
+        let target = normalize_internal_about_target(trimmed);
+        return authorized_internal_url
+            .map(|auth| normalize_internal_about_target(auth) == target)
+            .unwrap_or(false);
+    }
+    if lower.starts_with("chrome-error://") {
+        return true;
     }
     if lower.starts_with("data:") || lower.starts_with("blob:") {
         return true;
@@ -475,7 +503,7 @@ pub fn is_allowed_tab_navigation(url: &str, authorized_internal_url: Option<&str
             };
             let host_low = host.to_ascii_lowercase();
             if is_rustplorer_custom_host(&host_low) {
-                if host_low != "rustplorer.about" {
+                if host_low != "rustplorer.about" && host_low != "rustplorer.ext" {
                     return false;
                 }
                 let target = normalize_internal_about_target(trimmed);

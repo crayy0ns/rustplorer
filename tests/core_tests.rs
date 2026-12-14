@@ -1528,3 +1528,95 @@ fn test_extension_ipc_security_boundaries() {
         Some("rustplorer://ext/foo/options.html")
     ));
 }
+
+#[test]
+fn test_tab_navigation_boundaries_and_ext_urls() {
+    use rustplorer::browser::protocol::protocol_to_display_about;
+    use rustplorer::ipc::{
+        is_allowed_tab_navigation, is_internal_about_origin, is_safe_web_link_url,
+    };
+
+    assert!(!is_allowed_tab_navigation("http://rustplorer.about/settings/", None));
+    assert!(is_allowed_tab_navigation(
+        "http://rustplorer.about/settings/",
+        Some("about:settings")
+    ));
+    assert!(!is_allowed_tab_navigation("about:settings#privacy", None));
+    assert!(is_allowed_tab_navigation(
+        "about:settings#privacy",
+        Some("http://rustplorer.about/settings/")
+    ));
+
+    assert!(!is_allowed_tab_navigation(
+        "http://rustplorer.ext/test-ext/options.html",
+        None
+    ));
+    assert!(is_allowed_tab_navigation(
+        "http://rustplorer.ext/test-ext/options.html",
+        Some("rustplorer://ext/test-ext/options.html")
+    ));
+    assert!(is_allowed_tab_navigation(
+        "https://rustplorer.ext/test-ext/options.html#tab",
+        Some("http://rustplorer.ext/test-ext/options.html")
+    ));
+
+    assert!(is_allowed_tab_navigation("chrome-error://chromewebdata/", None));
+    assert!(!is_internal_about_origin(
+        "chrome-error://chromewebdata/",
+        "https://example.com"
+    ));
+    assert!(is_allowed_tab_navigation("about:blank#blocked", None));
+    assert!(is_allowed_tab_navigation("about:blank?foo=1", None));
+    assert!(is_allowed_tab_navigation("about:srcdoc", None));
+    assert!(!is_allowed_tab_navigation("javascript:alert(1)", None));
+    assert!(!is_allowed_tab_navigation(
+        "http://rustplorer.chrome/index.html",
+        Some("http://rustplorer.chrome/index.html")
+    ));
+
+    assert!(is_safe_web_link_url("rustplorer://ext/test-ext/options.html", true));
+    assert!(!is_safe_web_link_url("rustplorer://ext/test-ext/options.html", false));
+    assert!(is_safe_web_link_url("http://rustplorer.ext/test-ext/options.html", true));
+    assert!(!is_safe_web_link_url("http://rustplorer.ext/test-ext/options.html", false));
+
+    assert_eq!(
+        protocol_to_display_about("http://rustplorer.ext/test-ext/options.html"),
+        "rustplorer://ext/test-ext/options.html"
+    );
+    assert_eq!(
+        protocol_to_display_about("http://rustplorer.about/settings/#privacy"),
+        "about:settings"
+    );
+}
+
+#[test]
+fn test_set_active_wakes_sleeping_tab_and_history_nav_across_about_and_https() {
+    use rustplorer::ipc::is_allowed_tab_navigation;
+
+    let mut mgr = TabManager::new(&[]);
+    let tid = mgr.open_tab("about:newtab".to_string(), None, true);
+    {
+        let tab = mgr.get_tab_mut(&tid).unwrap();
+        tab.push_navigation("https://example.com", "Example");
+        tab.push_navigation("about:settings", "Settings");
+        tab.is_sleeping = true;
+    }
+
+    assert!(mgr.set_active(&tid));
+    assert!(!mgr.get_tab(&tid).unwrap().is_sleeping);
+
+    let dest1 = mgr.get_tab_mut(&tid).unwrap().go_back().unwrap();
+    assert_eq!(dest1, "https://example.com");
+    assert!(is_allowed_tab_navigation(&dest1, None));
+
+    let dest2 = mgr.get_tab_mut(&tid).unwrap().go_back().unwrap();
+    assert_eq!(dest2, "about:newtab");
+    assert!(is_allowed_tab_navigation("http://rustplorer.about/newtab", Some(&dest2)));
+
+    let dest3 = mgr.get_tab_mut(&tid).unwrap().go_forward().unwrap();
+    assert_eq!(dest3, "https://example.com");
+
+    let dest4 = mgr.get_tab_mut(&tid).unwrap().go_to_history_index(2).unwrap();
+    assert_eq!(dest4, "about:settings");
+    assert!(is_allowed_tab_navigation("rustplorer://about/settings", Some(&dest4)));
+}

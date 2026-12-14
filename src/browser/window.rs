@@ -508,6 +508,9 @@ impl BrowserWindow {
         }
         Self::spawn_tab_reveal_fallback(proxy, self.id, tab_id.clone());
         self.enforce_ram_budget(cfg_snap.tabs.max_loaded_tabs);
+        if make_active {
+            self.relayout(&cfg_snap);
+        }
         Ok(tab_id)
     }
 
@@ -632,6 +635,17 @@ impl BrowserWindow {
                 }
                 Self::spawn_tab_reveal_fallback(proxy, self.id, tab.id);
             }
+        } else {
+            let is_loaded = self
+                .tabs
+                .get_tab(tab_id)
+                .map(|t| !t.is_loading)
+                .unwrap_or(false);
+            if is_loaded {
+                if let Some(st) = self.tab_view_states.get_mut(tab_id) {
+                    st.awaiting_first_paint = false;
+                }
+            }
         }
 
         self.hide_inactive_tabs(tab_id);
@@ -669,7 +683,7 @@ impl BrowserWindow {
         tab_id: TabId,
     ) {
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(450));
+            std::thread::sleep(std::time::Duration::from_millis(250));
             let _ = proxy.send_event(AppEvent::RevealTabIfReady { window_id, tab_id });
         });
     }

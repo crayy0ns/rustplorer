@@ -1980,6 +1980,7 @@ impl BrowserApp {
                     .get(&window_id)
                     .and_then(|w| w.tabs.active_tab_id.clone());
                 if let Some(aid) = active_id {
+                    self.ensure_tab_materialized_active(window_id, &aid);
                     self.authorize_tab_nav(&aid, &target_url);
                 }
                 if let Some(win) = self.windows.get_mut(&window_id) {
@@ -1990,80 +1991,28 @@ impl BrowserApp {
                 self.sync_window(window_id);
             }
             ChromeCommand::GoBack => {
-                let mut nav_auth: Option<(String, String)> = None;
-                if let Some(win) = self.windows.get_mut(&window_id) {
-                    if let Some(dest) = win.tabs.active_tab_mut().and_then(|t| t.go_back()) {
-                        if let Some(aid) = win.tabs.active_tab_id.clone() {
-                            nav_auth = Some((aid, dest.clone()));
-                        }
-                        win.load_history_url(&dest);
-                    }
-                }
-                if let Some((aid, dest)) = nav_auth {
-                    self.authorize_tab_nav(&aid, &dest);
-                }
-                self.refresh_bookmarks_cache(window_id);
-                self.sync_window(window_id);
+                self.handle_history_nav(window_id, |t| t.go_back());
             }
             ChromeCommand::GoForward => {
-                let mut nav_auth: Option<(String, String)> = None;
-                if let Some(win) = self.windows.get_mut(&window_id) {
-                    if let Some(dest) = win.tabs.active_tab_mut().and_then(|t| t.go_forward()) {
-                        if let Some(aid) = win.tabs.active_tab_id.clone() {
-                            nav_auth = Some((aid, dest.clone()));
-                        }
-                        win.load_history_url(&dest);
-                    }
-                }
-                if let Some((aid, dest)) = nav_auth {
-                    self.authorize_tab_nav(&aid, &dest);
-                }
-                self.refresh_bookmarks_cache(window_id);
-                self.sync_window(window_id);
+                self.handle_history_nav(window_id, |t| t.go_forward());
             }
             ChromeCommand::JumpHistory { index } => {
-                let mut nav_auth: Option<(String, String)> = None;
-                if let Some(win) = self.windows.get_mut(&window_id) {
-                    if let Some(dest) = win
-                        .tabs
-                        .active_tab_mut()
-                        .and_then(|t| t.go_to_history_index(index))
-                    {
-                        if let Some(aid) = win.tabs.active_tab_id.clone() {
-                            nav_auth = Some((aid, dest.clone()));
-                        }
-                        win.load_history_url(&dest);
-                    }
-                }
-                if let Some((aid, dest)) = nav_auth {
-                    self.authorize_tab_nav(&aid, &dest);
-                }
-                self.refresh_bookmarks_cache(window_id);
-                self.sync_window(window_id);
+                self.handle_history_nav(window_id, |t| t.go_to_history_index(index));
             }
             ChromeCommand::Reload { hard } => {
-                let mut reload_auth: Option<(String, String)> = None;
-                if let Some(win) = self.windows.get_mut(&window_id) {
-                    if let Some(aid) = win.tabs.active_tab_id.clone() {
-                        win.reader_store.clear_request(&aid);
-                        if let Some(tab) = win.tabs.get_tab_mut(&aid) {
-                            tab.is_loading = true;
-                            reload_auth = Some((aid.clone(), tab.url.clone()));
-                        }
-                        if let Some((ref id, ref cur_url)) = reload_auth {
-                            let low = cur_url.trim().to_ascii_lowercase();
-                            let mut pol =
-                                self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
-                            if low.starts_with("about:")
-                                || low.starts_with("rustplorer://about/")
-                                || low.starts_with("file:")
-                            {
-                                pol.authorized_internal_navs
-                                    .insert(id.clone(), cur_url.trim().to_string());
-                            } else {
-                                pol.authorized_internal_navs.remove(id);
-                            }
-                        }
+                let active_info = self.windows.get_mut(&window_id).and_then(|win| {
+                    let aid = win.tabs.active_tab_id.clone()?;
+                    win.reader_store.clear_request(&aid);
+                    let cur_url = win.tabs.get_tab_mut(&aid).map(|tab| {
+                        tab.is_loading = true;
+                        tab.url.clone()
+                    })?;
+                    Some((aid, cur_url))
+                });
+                if let Some((aid, cur_url)) = active_info {
+                    self.ensure_tab_materialized_active(window_id, &aid);
+                    self.authorize_tab_nav(&aid, &cur_url);
+                    if let Some(win) = self.windows.get(&window_id) {
                         if let Some(wv) = win.tab_webviews.get(&aid) {
                             if hard {
                                 let _ = wv.evaluate_script("location.reload(true);");
@@ -2101,6 +2050,7 @@ impl BrowserApp {
                     .get(&window_id)
                     .and_then(|w| w.tabs.active_tab_id.clone())
                 {
+                    self.ensure_tab_materialized_active(window_id, &aid);
                     self.authorize_tab_nav(&aid, &home);
                 }
                 if let Some(win) = self.windows.get_mut(&window_id) {
@@ -2213,7 +2163,8 @@ impl BrowserApp {
                     .get(&window_id)
                     .and_then(|w| w.tabs.active_tab_id.clone())
                 {
-                    self.clear_tab_nav_auth(&aid);
+                    self.ensure_tab_materialized_active(window_id, &aid);
+                    self.authorize_tab_nav(&aid, &url);
                 }
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.navigate_active(&url);
@@ -3738,6 +3689,14 @@ impl BrowserApp {
                         self.proxy.clone(),
                     );
                 }
+            } else if let Some(aid) = win.tabs.active_tab_id.clone() {
+                let _ = win.activate_tab(
+                    &aid,
+                    self.config.clone(),
+                    self.nav_policy.clone(),
+                    &self.user_content_css,
+                    self.proxy.clone(),
+                );
             } else {
                 win.relayout(&cfg);
             }
@@ -3918,11 +3877,51 @@ impl BrowserApp {
         self.sync_window(window_id);
     }
 
+    fn ensure_tab_materialized_active(&mut self, window_id: WindowId, tab_id: &str) {
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            if !win.tab_webviews.contains_key(tab_id) {
+                let _ = win.activate_tab(
+                    tab_id,
+                    self.config.clone(),
+                    self.nav_policy.clone(),
+                    &self.user_content_css,
+                    self.proxy.clone(),
+                );
+            }
+        }
+    }
+
+    fn handle_history_nav(
+        &mut self,
+        window_id: WindowId,
+        step: impl FnOnce(&mut crate::core::tabs::TabState) -> Option<String>,
+    ) {
+        let nav_auth = self.windows.get_mut(&window_id).and_then(|win| {
+            let aid = win.tabs.active_tab_id.clone()?;
+            let dest = win.tabs.get_tab_mut(&aid).and_then(step)?;
+            Some((aid, dest))
+        });
+        if let Some((aid, dest)) = nav_auth {
+            self.ensure_tab_materialized_active(window_id, &aid);
+            self.authorize_tab_nav(&aid, &dest);
+            if let Some(win) = self.windows.get_mut(&window_id) {
+                win.load_history_url(&dest);
+            }
+        }
+        self.refresh_bookmarks_cache(window_id);
+        self.sync_window(window_id);
+    }
+
     fn authorize_tab_nav(&self, tab_id: &str, url: &str) {
         let low = url.trim().to_ascii_lowercase();
         let mut policy = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
         if low.starts_with("about:")
             || low.starts_with("rustplorer://about/")
+            || low.starts_with("http://rustplorer.about/")
+            || low.starts_with("https://rustplorer.about/")
+            || low.starts_with("rustplorer://ext/")
+            || low.starts_with("http://rustplorer.ext/")
+            || low.starts_with("https://rustplorer.ext/")
             || low.starts_with("file:")
         {
             policy
