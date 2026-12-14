@@ -941,6 +941,7 @@
       { kind: "Command", title: "Boss-Key Panic Mode", kbd: "F9", fn: () => send({ cmd: "toggle_panic_mode" }) },
       { kind: "Command", title: "New Private Window", kbd: "Ctrl+Shift+P", fn: () => send({ cmd: "new_private_window" }) },
       { kind: "Command", title: "Toggle Bookmarks Bar", kbd: "Ctrl+Shift+B", fn: () => send({ cmd: "toggle_bookmarks_bar" }) },
+      { kind: "Command", title: "Privacy Check & DNS (about:privacy)", kbd: "", fn: () => send({ cmd: "new_tab", url: "about:privacy", group_id: null, active: true }) },
       { kind: "Command", title: "Open Settings", kbd: "Ctrl+,", fn: () => send({ cmd: "new_tab", url: "about:settings", group_id: null, active: true }) },
       { kind: "Command", title: "Open History", kbd: "Ctrl+H", fn: () => send({ cmd: "new_tab", url: "about:history", group_id: null, active: true }) },
       { kind: "Command", title: "Open Downloads", kbd: "Ctrl+J", fn: () => send({ cmd: "new_tab", url: "about:downloads", group_id: null, active: true }) },
@@ -1523,6 +1524,10 @@
     if (state && state.active_host) {
       send({ cmd: "toggle_site_shield", host: state.active_host });
     }
+    closeModals();
+  });
+  $("btn-open-privacy-check").addEventListener("click", () => {
+    send({ cmd: "new_tab", url: "about:privacy", group_id: null, active: true });
     closeModals();
   });
   $("btn-open-clear-data").addEventListener("click", () => openModal("modal-clear-data"));
