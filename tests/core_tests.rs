@@ -1167,6 +1167,10 @@ fn test_privacy_report_scoring_and_restart_detection() {
         block_webrtc_ip_leak: true,
         fingerprint_protection: true,
         block_third_party_cookies: true,
+        strip_cross_origin_referrer: true,
+        block_hardware_apis: true,
+        block_device_permissions: true,
+        strict_tracking_prevention: true,
     };
     let startup_matching = StartupEngineFlags::from_config(&all_on);
     let report_max = compute_privacy_report(&all_on, &startup_matching, 1200, 7, None);
@@ -1193,6 +1197,10 @@ fn test_privacy_report_scoring_and_restart_detection() {
         block_webrtc_ip_leak: false,
         fingerprint_protection: false,
         block_third_party_cookies: false,
+        strip_cross_origin_referrer: false,
+        block_hardware_apis: false,
+        block_device_permissions: false,
+        strict_tracking_prevention: false,
     };
     let report_min = compute_privacy_report(&all_off, &StartupEngineFlags::from_config(&all_off), 0, 0, None);
     assert_eq!(report_min.score, 0);
@@ -1237,6 +1245,10 @@ clear_on_exit = true
             block_webrtc_ip_leak: true,
             fingerprint_protection: true,
             block_third_party_cookies: true,
+            strip_cross_origin_referrer: true,
+            block_hardware_apis: true,
+            block_device_permissions: true,
+            strict_tracking_prevention: true,
         },
         ..Default::default()
     };
