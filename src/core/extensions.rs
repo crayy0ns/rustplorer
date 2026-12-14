@@ -1,0 +1,1130 @@
+use crate::error::{BrowserError, Result};
+use chrono::Utc;
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::io::{Cursor, Read};
+use std::path::{Component, Path, PathBuf};
+use url::Url;
+use zip::ZipArchive;
+
+pub const MAX_XPI_UNPACKED_BYTES: u64 = 50 * 1024 * 1024; // 50 MB
+pub const MAX_XPI_ENTRIES: usize = 2000;
+pub const MAX_XPI_DOWNLOAD_BYTES: usize = 50 * 1024 * 1024; // 50 MB
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum IconSpec {
+    Single(String),
+    Map(HashMap<String, String>),
+}
+
+impl IconSpec {
+    pub fn best_icon(&self) -> Option<String> {
+        match self {
+            IconSpec::Single(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.trim_start_matches('/').to_string())
+                }
+            }
+            IconSpec::Map(map) => {
+                let mut entries: Vec<(u32, &str)> = map
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let t = v.trim();
+                        if t.is_empty() {
+                            None
+                        } else {
+                            Some((k.parse::<u32>().unwrap_or(0), t))
+                        }
+                    })
+                    .collect();
+                entries.sort_by_key(|(sz, _)| *sz);
+                // Prefer 48 or 64 or largest available
+                entries
+                    .iter()
+                    .find(|(sz, _)| *sz >= 32)
+                    .or_else(|| entries.last())
+                    .map(|(_, p)| p.trim_start_matches('/').to_string())
+            }
+        }
+    }
+}
+
+fn deserialize_opt_icon_spec<'de, D>(deserializer: D) -> std::result::Result<Option<IconSpec>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<IconSpec>::deserialize(deserializer)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ActionSpec {
+    #[serde(default)]
+    pub default_popup: Option<String>,
+    #[serde(default)]
+    pub default_title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_icon_spec")]
+    pub default_icon: Option<IconSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OptionsUiSpec {
+    #[serde(default)]
+    pub page: Option<String>,
+    #[serde(default)]
+    pub open_in_tab: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BackgroundSpec {
+    #[serde(default)]
+    pub scripts: Vec<String>,
+    #[serde(default)]
+    pub page: Option<String>,
+    #[serde(default)]
+    pub service_worker: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GeckoSettings {
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BrowserSpecificSettings {
+    #[serde(default)]
+    pub gecko: Option<GeckoSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ContentScriptSpec {
+    #[serde(default)]
+    pub matches: Vec<String>,
+    #[serde(default)]
+    pub exclude_matches: Vec<String>,
+    #[serde(default)]
+    pub js: Vec<String>,
+    #[serde(default)]
+    pub css: Vec<String>,
+    #[serde(default)]
+    pub run_at: Option<String>,
+    #[serde(default)]
+    pub all_frames: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WebExtensionManifest {
+    #[serde(default)]
+    pub manifest_version: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub default_locale: Option<String>,
+    #[serde(default)]
+    pub icons: HashMap<String, String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub host_permissions: Vec<String>,
+    #[serde(default)]
+    pub content_scripts: Vec<ContentScriptSpec>,
+    #[serde(default)]
+    pub action: Option<ActionSpec>,
+    #[serde(default)]
+    pub browser_action: Option<ActionSpec>,
+    #[serde(default)]
+    pub options_ui: Option<OptionsUiSpec>,
+    #[serde(default)]
+    pub options_page: Option<String>,
+    #[serde(default)]
+    pub background: Option<BackgroundSpec>,
+    #[serde(default)]
+    pub browser_specific_settings: Option<BrowserSpecificSettings>,
+    #[serde(default)]
+    pub applications: Option<BrowserSpecificSettings>,
+    #[serde(default)]
+    pub sidebar_action: Option<serde_json::Value>,
+    #[serde(default)]
+    pub devtools_page: Option<String>,
+}
+
+impl WebExtensionManifest {
+    pub fn effective_action(&self) -> Option<&ActionSpec> {
+        self.action.as_ref().or(self.browser_action.as_ref())
+    }
+
+    pub fn effective_options_page(&self) -> Option<String> {
+        self.options_ui
+            .as_ref()
+            .and_then(|o| o.page.clone())
+            .or_else(|| self.options_page.clone())
+            .map(|p| p.trim_start_matches('/').to_string())
+            .filter(|p| !p.is_empty())
+    }
+
+    pub fn effective_popup_page(&self) -> Option<String> {
+        self.effective_action()
+            .and_then(|a| a.default_popup.as_deref())
+            .map(|p| p.trim_start_matches('/').to_string())
+            .filter(|p| !p.is_empty())
+    }
+
+    pub fn effective_icon_path(&self) -> Option<String> {
+        if let Some(action_icon) = self
+            .effective_action()
+            .and_then(|a| a.default_icon.as_ref())
+            .and_then(|i| i.best_icon())
+        {
+            return Some(action_icon);
+        }
+        if !self.icons.is_empty() {
+            return IconSpec::Map(self.icons.clone()).best_icon();
+        }
+        None
+    }
+
+    pub fn gecko_id(&self) -> Option<String> {
+        self.browser_specific_settings
+            .as_ref()
+            .and_then(|b| b.gecko.as_ref())
+            .and_then(|g| g.id.clone())
+            .or_else(|| {
+                self.applications
+                    .as_ref()
+                    .and_then(|a| a.gecko.as_ref())
+                    .and_then(|g| g.id.clone())
+            })
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionRecord {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub enabled: bool,
+    pub install_dir: String,
+    pub source_url: String,
+    pub manifest_json: String,
+    pub popup_path: Option<String>,
+    pub options_path: Option<String>,
+    pub icon_path: Option<String>,
+    pub compat_status: String,
+    pub compat_notes: String,
+    pub installed_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub enabled: bool,
+    pub source_url: String,
+    pub popup_path: Option<String>,
+    pub options_path: Option<String>,
+    pub icon_url: Option<String>,
+    pub permissions: Vec<String>,
+    pub compat_status: String,
+    pub compat_notes: String,
+    pub installed_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionToolbarItem {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub icon_url: Option<String>,
+    pub has_popup: bool,
+    pub has_options: bool,
+    pub compat_status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AmoAddonResult {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub summary: String,
+    pub version: String,
+    pub author: String,
+    pub icon_url: Option<String>,
+    pub download_url: Option<String>,
+    pub homepage_url: Option<String>,
+    pub users_count: u64,
+    pub rating: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct LocaleMessageEntry {
+    #[serde(default)]
+    message: String,
+}
+
+/// Loads `_locales/<locale>/messages.json` (with fallback to `_locales/en/messages.json`).
+pub fn load_locale_messages(ext_dir: &Path, default_locale: Option<&str>) -> HashMap<String, String> {
+    let mut candidates = Vec::new();
+    if let Some(loc) = default_locale {
+        let clean = loc.trim().replace('-', "_");
+        if !clean.is_empty() && is_safe_relative_path(&clean) {
+            candidates.push(clean);
+        }
+        if let Some((lang, _)) = loc.split_once(['-', '_']) {
+            if !lang.is_empty() && is_safe_relative_path(lang) {
+                candidates.push(lang.to_string());
+            }
+        }
+    }
+    candidates.push("en".to_string());
+    candidates.push("en_US".to_string());
+
+    for locale in candidates {
+        let msg_path = ext_dir.join("_locales").join(&locale).join("messages.json");
+        if let Ok(raw) = std::fs::read_to_string(&msg_path) {
+            if let Ok(parsed) = serde_json::from_str::<HashMap<String, LocaleMessageEntry>>(&raw) {
+                return parsed
+                    .into_iter()
+                    .map(|(k, v)| (k, v.message))
+                    .collect();
+            }
+        }
+    }
+    HashMap::new()
+}
+
+/// Resolves `__MSG_key__` placeholders in `input` using `messages`.
+pub fn resolve_i18n_placeholders(input: &str, messages: &HashMap<String, String>) -> String {
+    if !input.contains("__MSG_") {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("__MSG_") {
+        out.push_str(&rest[..start]);
+        let after_prefix = &rest[start + 6..];
+        if let Some(end) = after_prefix.find("__") {
+            let key = &after_prefix[..end];
+            if let Some(val) = messages.get(key).or_else(|| {
+                let lower = key.to_ascii_lowercase();
+                messages
+                    .iter()
+                    .find(|(k, _)| k.to_ascii_lowercase() == lower)
+                    .map(|(_, v)| v)
+            }) {
+                out.push_str(val);
+            } else {
+                out.push_str(&rest[start..start + 6 + end + 2]);
+            }
+            rest = &after_prefix[end + 2..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Validates that a ZIP entry or relative extension path has no traversal, drive prefixes, or absolute components.
+pub fn is_safe_relative_path(raw: &str) -> bool {
+    if raw.is_empty() || raw.contains('\0') {
+        return false;
+    }
+    if raw.starts_with('/') || raw.starts_with('\\') {
+        return false;
+    }
+    // Reject Windows drive prefixes like C:foo or C:\foo
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    let normalized = raw.replace('\\', "/");
+    for seg in normalized.split('/') {
+        if seg == ".." {
+            return false;
+        }
+    }
+    let path = Path::new(&normalized);
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
+/// Sanitizes an extension ID so it is safe for filesystem directory names and `rustplorer://ext/<id>/`.
+pub fn sanitize_extension_id(raw: &str) -> String {
+    let filtered: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '@' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = filtered.trim_matches('.').to_string();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains("..") {
+        format!("ext-{}", uuid::Uuid::new_v4().simple())
+    } else {
+        trimmed
+    }
+}
+
+/// Classifies extension compatibility and notes Firefox-only or privileged APIs.
+pub fn classify_compatibility(manifest: &WebExtensionManifest) -> (String, String) {
+    let privileged_apis = [
+        "webRequestBlocking",
+        "webRequest",
+        "nativeMessaging",
+        "declarativeNetRequest",
+        "declarativeNetRequestWithHostAccess",
+        "proxy",
+        "privacy",
+        "pkcs11",
+        "dns",
+        "captivePortal",
+        "theme",
+        "experiments",
+        "geckoProfiler",
+        "cookies",
+        "downloads",
+        "history",
+        "bookmarks",
+        "management",
+        "contextMenus",
+        "notifications",
+        "alarms",
+        "webNavigation",
+        "scripting",
+    ];
+
+    let mut unsupported: Vec<String> = Vec::new();
+    for perm in &manifest.permissions {
+        if privileged_apis.contains(&perm.as_str()) && !unsupported.contains(perm) {
+            unsupported.push(perm.clone());
+        }
+    }
+    if manifest.sidebar_action.is_some() {
+        unsupported.push("sidebar_action".to_string());
+    }
+    if manifest.devtools_page.is_some() {
+        unsupported.push("devtools_page".to_string());
+    }
+
+    let has_background = manifest.background.as_ref().is_some_and(|b| {
+        !b.scripts.is_empty() || b.page.is_some() || b.service_worker.is_some()
+    });
+
+    if unsupported.is_empty() && !has_background {
+        ("full".to_string(), "Full content-script & popup support".to_string())
+    } else if unsupported.is_empty() && has_background {
+        (
+            "partial".to_string(),
+            "Background script/service worker runs in shim mode; content scripts & popup active"
+                .to_string(),
+        )
+    } else {
+        let mut notes = format!(
+            "Partial support — privileged APIs shimmed or unavailable: {}",
+            unsupported.join(", ")
+        );
+        if has_background {
+            notes.push_str("; background script limited");
+        }
+        ("partial".to_string(), notes)
+    }
+}
+
+/// Safely extracts an `.xpi` / `.zip` archive into `ext_root_dir/<ext_id>/` with ZIP-slip & zip-bomb guards.
+pub fn install_xpi_bytes(
+    bytes: &[u8],
+    ext_root_dir: &Path,
+    source_url: &str,
+) -> Result<ExtensionRecord> {
+    std::fs::create_dir_all(ext_root_dir)?;
+    let cursor = Cursor::new(bytes);
+    let mut archive = ZipArchive::new(cursor)
+        .map_err(|e| BrowserError::InvalidInput(format!("Invalid XPI/ZIP archive: {e}")))?;
+
+    if archive.len() > MAX_XPI_ENTRIES {
+        return Err(BrowserError::InvalidInput(format!(
+            "Archive exceeds maximum entry count ({MAX_XPI_ENTRIES})"
+        )));
+    }
+
+    let staging_dir = ext_root_dir.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&staging_dir)?;
+
+    let extract_res = (|| -> Result<ExtensionRecord> {
+        let mut total_unpacked: u64 = 0;
+
+        for idx in 0..archive.len() {
+            let mut file = archive.by_index(idx).map_err(|e| {
+                BrowserError::InvalidInput(format!("Corrupt archive entry #{idx}: {e}"))
+            })?;
+
+            if file.is_symlink() {
+                return Err(BrowserError::InvalidInput(format!(
+                    "Symlinks are forbidden in extensions: {}",
+                    file.name()
+                )));
+            }
+            if let Some(mode) = file.unix_mode() {
+                // Reject unix symlink file type (0o120000)
+                if (mode & 0o170000) == 0o120000 {
+                    return Err(BrowserError::InvalidInput(format!(
+                        "Symlink mode forbidden in extensions: {}",
+                        file.name()
+                    )));
+                }
+            }
+
+            let raw_name = file.name().to_string();
+            if !is_safe_relative_path(&raw_name) {
+                return Err(BrowserError::InvalidInput(format!(
+                    "Unsafe path in XPI archive: {raw_name}"
+                )));
+            }
+
+            let rel_path = PathBuf::from(raw_name.replace('\\', "/"));
+            let dest_path = staging_dir.join(&rel_path);
+
+            if file.is_dir() || raw_name.ends_with('/') {
+                std::fs::create_dir_all(&dest_path)?;
+                continue;
+            }
+
+            if let Some(parent) = dest_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+
+            let remaining = MAX_XPI_UNPACKED_BYTES.saturating_sub(total_unpacked);
+            let mut buf = Vec::new();
+            let mut limited = (&mut file).take(remaining + 1);
+            limited.read_to_end(&mut buf)?;
+
+            if (buf.len() as u64) > remaining {
+                return Err(BrowserError::InvalidInput(
+                    "Extension exceeds 50 MB unpacked size limit".to_string(),
+                ));
+            }
+            total_unpacked += buf.len() as u64;
+            std::fs::write(&dest_path, &buf)?;
+        }
+
+        let manifest_path = staging_dir.join("manifest.json");
+        let manifest_raw = std::fs::read_to_string(&manifest_path).map_err(|_| {
+            BrowserError::InvalidInput("Extension archive missing manifest.json".to_string())
+        })?;
+        let manifest: WebExtensionManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
+            BrowserError::InvalidInput(format!("Invalid manifest.json: {e}"))
+        })?;
+
+        let raw_id = manifest
+            .gecko_id()
+            .unwrap_or_else(|| format!("{}@rustplorer.local", manifest.name.to_ascii_lowercase()));
+        let ext_id = sanitize_extension_id(&raw_id);
+        let final_dir = ext_root_dir.join(&ext_id);
+
+        if final_dir.exists() {
+            std::fs::remove_dir_all(&final_dir)?;
+        }
+        std::fs::rename(&staging_dir, &final_dir)?;
+
+        let messages = load_locale_messages(&final_dir, manifest.default_locale.as_deref());
+        let name = resolve_i18n_placeholders(&manifest.name, &messages);
+        let description = manifest
+            .description
+            .as_deref()
+            .map(|d| resolve_i18n_placeholders(d, &messages))
+            .unwrap_or_default();
+        let popup_path = manifest.effective_popup_page();
+        let options_path = manifest.effective_options_page();
+        let icon_path = manifest.effective_icon_path();
+        let (compat_status, compat_notes) = classify_compatibility(&manifest);
+
+        Ok(ExtensionRecord {
+            id: ext_id,
+            name: if name.trim().is_empty() {
+                "Unnamed Extension".to_string()
+            } else {
+                name
+            },
+            version: if manifest.version.trim().is_empty() {
+                "0.0.0".to_string()
+            } else {
+                manifest.version.clone()
+            },
+            description,
+            enabled: true,
+            install_dir: final_dir.to_string_lossy().to_string(),
+            source_url: source_url.to_string(),
+            manifest_json: manifest_raw,
+            popup_path,
+            options_path,
+            icon_path,
+            compat_status,
+            compat_notes,
+            installed_at: Utc::now().timestamp(),
+        })
+    })();
+
+    if extract_res.is_err() && staging_dir.exists() {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+    }
+    extract_res
+}
+
+/// Evaluates a WebExtension match pattern (e.g. `<all_urls>`, `*://*.example.com/*`) against a URL.
+pub fn matches_pattern(pattern: &str, target_url: &str) -> bool {
+    let pat = pattern.trim();
+    if pat.is_empty() {
+        return false;
+    }
+    let Ok(url) = Url::parse(target_url) else {
+        return false;
+    };
+    let scheme = url.scheme().to_ascii_lowercase();
+
+    if pat == "<all_urls>" {
+        return matches!(scheme.as_str(), "http" | "https" | "ws" | "wss" | "ftp");
+    }
+
+    let Some((pat_scheme, rest)) = pat.split_once("://") else {
+        return false;
+    };
+    let pat_scheme_low = pat_scheme.to_ascii_lowercase();
+    if pat_scheme_low == "*" {
+        if scheme != "http" && scheme != "https" {
+            return false;
+        }
+    } else if pat_scheme_low != scheme {
+        return false;
+    }
+
+    let (pat_host, pat_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => return false,
+    };
+
+    if scheme == "file" {
+        if !pat_host.is_empty() {
+            return false;
+        }
+        return wildcard_match(pat_path, url.path());
+    }
+
+    let Some(url_host) = url.host_str() else {
+        return false;
+    };
+    let url_host_low = url_host.to_ascii_lowercase();
+    let pat_host_low = pat_host.to_ascii_lowercase();
+
+    if pat_host_low != "*" {
+        if let Some(domain) = pat_host_low.strip_prefix("*.") {
+            if url_host_low != domain && !url_host_low.ends_with(&format!(".{domain}")) {
+                return false;
+            }
+        } else if pat_host_low.contains('*') || url_host_low != pat_host_low {
+            return false;
+        }
+    }
+
+    let mut url_path_and_query = url.path().to_string();
+    if let Some(q) = url.query() {
+        url_path_and_query.push('?');
+        url_path_and_query.push_str(q);
+    }
+    wildcard_match(pat_path, &url_path_and_query)
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Returns true when a content script's `matches` and `exclude_matches` apply to `url`.
+pub fn matches_content_script(script: &ContentScriptSpec, url: &str) -> bool {
+    let included = script.matches.iter().any(|p| matches_pattern(p, url));
+    if !included {
+        return false;
+    }
+    let excluded = script
+        .exclude_matches
+        .iter()
+        .any(|p| matches_pattern(p, url));
+    !excluded
+}
+
+/// Validates that an AMO download URL targets `https://addons.mozilla.org/` or `https://*.mozilla.net/`.
+pub fn is_valid_amo_download_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_low = host.to_ascii_lowercase();
+    host_low == "addons.mozilla.org" || host_low.ends_with(".mozilla.net")
+}
+
+#[derive(Debug, Deserialize)]
+struct AmoSearchResponse {
+    #[serde(default)]
+    results: Vec<AmoApiAddon>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AmoApiAddon {
+    #[serde(default)]
+    guid: Option<String>,
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    name: serde_json::Value,
+    #[serde(default)]
+    summary: serde_json::Value,
+    #[serde(default)]
+    icon_url: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    average_daily_users: Option<u64>,
+    #[serde(default)]
+    ratings: Option<AmoRatings>,
+    #[serde(default)]
+    authors: Vec<AmoAuthor>,
+    #[serde(default)]
+    current_version: Option<AmoVersion>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AmoRatings {
+    #[serde(default)]
+    average: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AmoAuthor {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AmoVersion {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    file: Option<AmoFile>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AmoFile {
+    #[serde(default)]
+    url: Option<String>,
+}
+
+fn extract_amo_localized(val: &serde_json::Value) -> String {
+    if let Some(s) = val.as_str() {
+        return s.to_string();
+    }
+    if let Some(map) = val.as_object() {
+        if let Some(en) = map.get("en-US").and_then(|v| v.as_str()) {
+            return en.to_string();
+        }
+        if let Some(first) = map.values().find_map(|v| v.as_str()) {
+            return first.to_string();
+        }
+    }
+    String::new()
+}
+
+/// Queries the public Mozilla Add-ons (AMO) v5 search API for Firefox extensions.
+pub async fn search_amo_addons(
+    client: &reqwest::Client,
+    query: &str,
+) -> Result<Vec<AmoAddonResult>> {
+    let mut endpoint = Url::parse("https://addons.mozilla.org/api/v5/addons/search/")?;
+    endpoint
+        .query_pairs_mut()
+        .append_pair("app", "firefox")
+        .append_pair("type", "extension")
+        .append_pair("sort", "users")
+        .append_pair("page_size", "12")
+        .append_pair("q", query.trim());
+
+    let resp = client.get(endpoint).send().await?.error_for_status()?;
+    let body = resp.text().await?;
+    let parsed: AmoSearchResponse = serde_json::from_str(&body)?;
+
+    Ok(parsed
+        .results
+        .into_iter()
+        .map(|item| {
+            let version = item
+                .current_version
+                .as_ref()
+                .map(|v| v.version.clone())
+                .unwrap_or_default();
+            let download_url = item
+                .current_version
+                .and_then(|v| v.file)
+                .and_then(|f| f.url)
+                .filter(|u| is_valid_amo_download_url(u));
+            let author = item
+                .authors
+                .first()
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "Mozilla Add-ons".to_string());
+            AmoAddonResult {
+                id: item.guid.unwrap_or_else(|| item.slug.clone()),
+                slug: item.slug,
+                name: extract_amo_localized(&item.name),
+                summary: extract_amo_localized(&item.summary),
+                version,
+                author,
+                icon_url: item.icon_url,
+                download_url,
+                homepage_url: item.url,
+                users_count: item.average_daily_users.unwrap_or(0),
+                rating: item.ratings.and_then(|r| r.average).unwrap_or(0.0),
+            }
+        })
+        .collect())
+}
+
+/// Downloads an `.xpi` package from AMO after validating the host is `addons.mozilla.org` or `*.mozilla.net`.
+pub async fn download_amo_xpi(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
+    if !is_valid_amo_download_url(url) {
+        return Err(BrowserError::InvalidInput(
+            "AMO download URL must use https://addons.mozilla.org/ or https://*.mozilla.net/"
+                .to_string(),
+        ));
+    }
+    let resp = client.get(url.trim()).send().await?.error_for_status()?;
+    if !is_valid_amo_download_url(resp.url().as_str()) {
+        return Err(BrowserError::InvalidInput(
+            "AMO download redirected to an untrusted host".to_string(),
+        ));
+    }
+    if let Some(len) = resp.content_length() {
+        if len > MAX_XPI_DOWNLOAD_BYTES as u64 {
+            return Err(BrowserError::InvalidInput(
+                "Extension download exceeds 50 MB limit".to_string(),
+            ));
+        }
+    }
+    let bytes = resp.bytes().await?;
+    if bytes.len() > MAX_XPI_DOWNLOAD_BYTES {
+        return Err(BrowserError::InvalidInput(
+            "Extension download exceeds 50 MB limit".to_string(),
+        ));
+    }
+    Ok(bytes.to_vec())
+}
+
+/// Builds the isolated `browser` & `chrome` WebExtension API shim script for an extension.
+pub fn build_webextension_shim_js(
+    ext: &ExtensionRecord,
+    storage_data: &HashMap<String, serde_json::Value>,
+    messages: &HashMap<String, String>,
+) -> String {
+    let ext_id_json = serde_json::to_string(&ext.id).unwrap_or_else(|_| "\"\"".to_string());
+    let manifest_json = if ext.manifest_json.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        ext.manifest_json.clone()
+    };
+    let storage_json =
+        serde_json::to_string(storage_data).unwrap_or_else(|_| "{}".to_string());
+    let messages_json =
+        serde_json::to_string(messages).unwrap_or_else(|_| "{}".to_string());
+
+    format!(
+        r#"
+const __extId = {ext_id_json};
+const __manifest = {manifest_json};
+const __storage = Object.assign({{}}, {storage_json});
+const __messages = {messages_json};
+const __msgListeners = new Set();
+const __storageListeners = new Set();
+
+function __postCmd(payload) {{
+  try {{
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {{
+      window.ipc.postMessage(JSON.stringify(payload));
+    }}
+  }} catch (_e) {{}}
+}}
+
+function __resolveWithCb(promise, cb) {{
+  if (typeof cb === 'function') {{
+    promise.then((res) => cb(res), () => cb(undefined));
+  }}
+  return promise;
+}}
+
+const __api = {{
+  runtime: {{
+    id: __extId,
+    getManifest: () => __manifest,
+    getURL: (p) => 'rustplorer://ext/' + encodeURIComponent(__extId) + '/' + String(p || '').replace(/^\/+/, ''),
+    sendMessage: (msg, cb) => {{
+      const p = Promise.resolve(undefined);
+      return __resolveWithCb(p, cb);
+    }},
+    onMessage: {{
+      addListener: (fn) => {{ if (typeof fn === 'function') __msgListeners.add(fn); }},
+      removeListener: (fn) => __msgListeners.delete(fn),
+      hasListener: (fn) => __msgListeners.has(fn),
+    }},
+    lastError: null,
+  }},
+  storage: {{
+    local: {{
+      get: (keys, cb) => {{
+        const out = {{}};
+        if (keys == null) {{
+          Object.assign(out, __storage);
+        }} else if (typeof keys === 'string') {{
+          if (Object.prototype.hasOwnProperty.call(__storage, keys)) out[keys] = __storage[keys];
+        }} else if (Array.isArray(keys)) {{
+          for (const k of keys) {{
+            if (Object.prototype.hasOwnProperty.call(__storage, k)) out[k] = __storage[k];
+          }}
+        }} else if (typeof keys === 'object') {{
+          for (const [k, defVal] of Object.entries(keys)) {{
+            out[k] = Object.prototype.hasOwnProperty.call(__storage, k) ? __storage[k] : defVal;
+          }}
+        }}
+        return __resolveWithCb(Promise.resolve(out), cb);
+      }},
+      set: (items, cb) => {{
+        const changes = {{}};
+        if (items && typeof items === 'object') {{
+          for (const [k, v] of Object.entries(items)) {{
+            changes[k] = {{ oldValue: __storage[k], newValue: v }};
+            __storage[k] = v;
+          }}
+          __postCmd({{ cmd: 'ext_storage_set', ext_id: __extId, items }});
+          for (const fn of __storageListeners) {{
+            try {{ fn(changes, 'local'); }} catch (_e) {{}}
+          }}
+        }}
+        return __resolveWithCb(Promise.resolve(), cb);
+      }},
+      remove: (keys, cb) => {{
+        const list = Array.isArray(keys) ? keys : [keys];
+        const changes = {{}};
+        for (const k of list) {{
+          if (typeof k === 'string' && Object.prototype.hasOwnProperty.call(__storage, k)) {{
+            changes[k] = {{ oldValue: __storage[k], newValue: undefined }};
+            delete __storage[k];
+          }}
+        }}
+        __postCmd({{ cmd: 'ext_storage_remove', ext_id: __extId, keys: list.filter((k) => typeof k === 'string') }});
+        for (const fn of __storageListeners) {{
+          try {{ fn(changes, 'local'); }} catch (_e) {{}}
+        }}
+        return __resolveWithCb(Promise.resolve(), cb);
+      }},
+      clear: (cb) => {{
+        for (const k of Object.keys(__storage)) delete __storage[k];
+        __postCmd({{ cmd: 'ext_storage_clear', ext_id: __extId }});
+        return __resolveWithCb(Promise.resolve(), cb);
+      }},
+    }},
+    onChanged: {{
+      addListener: (fn) => {{ if (typeof fn === 'function') __storageListeners.add(fn); }},
+      removeListener: (fn) => __storageListeners.delete(fn),
+    }},
+  }},
+  i18n: {{
+    getMessage: (key, substitutions) => {{
+      let msg = __messages[key];
+      if (!msg && typeof key === 'string') {{
+        const low = key.toLowerCase();
+        for (const [k, v] of Object.entries(__messages)) {{
+          if (k.toLowerCase() === low) {{ msg = v; break; }}
+        }}
+      }}
+      if (!msg) return '';
+      if (substitutions != null) {{
+        const arr = Array.isArray(substitutions) ? substitutions : [substitutions];
+        arr.forEach((s, i) => {{ msg = msg.replace('$' + (i + 1), String(s)); }});
+      }}
+      return msg;
+    }},
+  }},
+  tabs: {{
+    query: (_q, cb) => {{
+      const tabs = [{{ id: 1, active: true, url: location.href, title: document.title }}];
+      return __resolveWithCb(Promise.resolve(tabs), cb);
+    }},
+    create: (opts, cb) => {{
+      const u = opts && typeof opts.url === 'string' ? opts.url : '';
+      if (u && (u.startsWith('http://') || u.startsWith('https://'))) {{
+        __postCmd({{ cmd: 'open_link_in_tab', url: u, active: opts.active !== false }});
+      }}
+      return __resolveWithCb(Promise.resolve({{ id: 2, url: u }}), cb);
+    }},
+  }},
+}};
+"#
+    )
+}
+
+/// Builds an isolated IIFE injection bundle for all enabled extensions matching `page_url`.
+/// Never injects into `about:*` or `rustplorer://*` pages.
+pub fn build_extension_injection_script(
+    extensions: &[ExtensionRecord],
+    storage_by_ext: &HashMap<String, HashMap<String, serde_json::Value>>,
+    page_url: &str,
+) -> Option<String> {
+    let low = page_url.trim().to_ascii_lowercase();
+    if !low.starts_with("http://") && !low.starts_with("https://") {
+        return None;
+    }
+
+    let mut bundles = Vec::new();
+    let empty_storage = HashMap::new();
+
+    for ext in extensions {
+        if !ext.enabled {
+            continue;
+        }
+        let Ok(manifest) = serde_json::from_str::<WebExtensionManifest>(&ext.manifest_json) else {
+            continue;
+        };
+        let ext_dir = Path::new(&ext.install_dir);
+
+        let mut matched_css = Vec::new();
+        let mut matched_js = Vec::new();
+        let mut seen_css = HashSet::new();
+        let mut seen_js = HashSet::new();
+
+        for cs in &manifest.content_scripts {
+            if !matches_content_script(cs, page_url) {
+                continue;
+            }
+            for css_rel in &cs.css {
+                let rel = css_rel.trim_start_matches('/');
+                if is_safe_relative_path(rel) && seen_css.insert(rel.to_string()) {
+                    if let Ok(content) = std::fs::read_to_string(ext_dir.join(rel)) {
+                        matched_css.push(content);
+                    }
+                }
+            }
+            for js_rel in &cs.js {
+                let rel = js_rel.trim_start_matches('/');
+                if is_safe_relative_path(rel) && seen_js.insert(rel.to_string()) {
+                    if let Ok(content) = std::fs::read_to_string(ext_dir.join(rel)) {
+                        matched_js.push(content);
+                    }
+                }
+            }
+        }
+
+        if matched_css.is_empty() && matched_js.is_empty() {
+            continue;
+        }
+
+        let messages = load_locale_messages(ext_dir, manifest.default_locale.as_deref());
+        let storage_map = storage_by_ext.get(&ext.id).unwrap_or(&empty_storage);
+        let shim = build_webextension_shim_js(ext, storage_map, &messages);
+
+        let mut css_inject = String::new();
+        if !matched_css.is_empty() {
+            let combined_css = matched_css.join("\n");
+            let css_json = serde_json::to_string(&combined_css).unwrap_or_else(|_| "\"\"".into());
+            let ext_id_json = serde_json::to_string(&ext.id).unwrap_or_else(|_| "\"\"".into());
+            css_inject = format!(
+                r#"
+try {{
+  const __style = document.createElement('style');
+  __style.setAttribute('data-rp-ext', {ext_id_json});
+  __style.textContent = {css_json};
+  (document.head || document.documentElement).appendChild(__style);
+}} catch (_e) {{}}
+"#
+            );
+        }
+
+        let js_body = matched_js.join("\n;\n");
+        bundles.push(format!(
+            "(function() {{\n{shim}\nconst browser = __api;\nconst chrome = __api;\n{css_inject}\ntry {{\n{js_body}\n}} catch (err) {{ console.warn('[Rustplorer Ext]', __extId, err); }}\n}})();"
+        ));
+    }
+
+    if bundles.is_empty() {
+        None
+    } else {
+        Some(bundles.join("\n"))
+    }
+}
+
+/// Builds the initialization script for an extension popup or options page.
+pub fn build_extension_page_init_script(
+    ext: &ExtensionRecord,
+    storage_data: &HashMap<String, serde_json::Value>,
+) -> String {
+    let ext_dir = Path::new(&ext.install_dir);
+    let default_locale = serde_json::from_str::<WebExtensionManifest>(&ext.manifest_json)
+        .ok()
+        .and_then(|m| m.default_locale);
+    let messages = load_locale_messages(ext_dir, default_locale.as_deref());
+    let shim = build_webextension_shim_js(ext, storage_data, &messages);
+    format!(
+        "(function() {{\n{shim}\nwindow.browser = __api;\nwindow.chrome = __api;\n}})();"
+    )
+}

@@ -14,6 +14,11 @@ use crate::browser::window::BrowserWindow;
 use crate::config::paths::AppPaths;
 use crate::config::{AppConfig, TabLayout};
 use crate::core::adblock::{strip_tracking_params, AdBlocker};
+use crate::core::extensions::{
+    build_extension_injection_script, build_extension_page_init_script, download_amo_xpi,
+    install_xpi_bytes, search_amo_addons, ExtensionInfo, ExtensionRecord, ExtensionToolbarItem,
+    WebExtensionManifest,
+};
 use crate::core::memory::{measure_browser_memory, trim_browser_memory};
 use crate::core::omnibox::{autocomplete, parse_input, OmniboxResolution};
 use crate::core::privacy_check::{
@@ -27,8 +32,8 @@ use crate::core::tabs::sanitize_favicon;
 use crate::error::Result;
 use crate::ipc::internal_pages::handle_internal_command;
 use crate::ipc::{
-    is_command_allowed_from_content, is_internal_about_origin, is_safe_web_link_url,
-    ChromeCommand, HostEvent,
+    is_addons_tab_url, is_command_allowed_from_content, is_internal_about_origin,
+    is_safe_web_link_url, ChromeCommand, HostEvent,
 };
 use crate::storage::bookmarks::Bookmark;
 use crate::storage::history::ClearTimeRange;
@@ -124,6 +129,14 @@ pub fn run_browser() -> Result<()> {
     let cached_bookmarked_urls: HashSet<String> =
         all_bookmarks.into_iter().map(|b| b.url).collect();
 
+    let extensions = storage.list_extensions().unwrap_or_default();
+    let ext_storage = storage.list_all_ext_storage().unwrap_or_default();
+    let http_client = reqwest::Client::builder()
+        .user_agent("Rustplorer/0.1 (Firefox-compatible WebExtension Host)")
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
     let shortcut_map = Arc::new(RwLock::new(ShortcutMap::from_config(&initial_config.shortcuts)));
     let config = Arc::new(RwLock::new(initial_config));
     let mut app = BrowserApp {
@@ -147,6 +160,9 @@ pub fn run_browser() -> Result<()> {
         user_content_css,
         proxy: proxy.clone(),
         runtime,
+        extensions,
+        ext_storage,
+        http_client,
     };
 
     // Check crash recovery & restore session on startup
@@ -201,9 +217,79 @@ struct BrowserApp {
     user_content_css: String,
     proxy: EventLoopProxy<AppEvent>,
     runtime: tokio::runtime::Runtime,
+    extensions: Vec<ExtensionRecord>,
+    ext_storage: HashMap<String, HashMap<String, serde_json::Value>>,
+    http_client: reqwest::Client,
 }
 
 impl BrowserApp {
+    fn extension_toolbar_items(&self) -> Vec<ExtensionToolbarItem> {
+        self.extensions
+            .iter()
+            .filter(|e| e.enabled)
+            .map(|e| {
+                let icon_url = e
+                    .icon_path
+                    .as_deref()
+                    .map(|p| format!("rustplorer://ext/{}/{}", e.id, p.trim_start_matches('/')));
+                ExtensionToolbarItem {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    title: e.name.clone(),
+                    icon_url,
+                    has_popup: e.popup_path.is_some(),
+                    has_options: e.options_path.is_some(),
+                    compat_status: e.compat_status.clone(),
+                }
+            })
+            .collect()
+    }
+
+    fn extension_infos(&self) -> Vec<ExtensionInfo> {
+        self.extensions
+            .iter()
+            .map(|e| {
+                let permissions = serde_json::from_str::<WebExtensionManifest>(&e.manifest_json)
+                    .map(|m| {
+                        let mut perms = m.permissions;
+                        perms.extend(m.host_permissions);
+                        perms
+                    })
+                    .unwrap_or_default();
+                let icon_url = e
+                    .icon_path
+                    .as_deref()
+                    .map(|p| format!("rustplorer://ext/{}/{}", e.id, p.trim_start_matches('/')));
+                ExtensionInfo {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    version: e.version.clone(),
+                    description: e.description.clone(),
+                    enabled: e.enabled,
+                    source_url: e.source_url.clone(),
+                    popup_path: e.popup_path.clone(),
+                    options_path: e.options_path.clone(),
+                    icon_url,
+                    permissions,
+                    compat_status: e.compat_status.clone(),
+                    compat_notes: e.compat_notes.clone(),
+                    installed_at: e.installed_at,
+                }
+            })
+            .collect()
+    }
+
+    fn sync_extensions_to_windows(&mut self) {
+        let items = self.extension_toolbar_items();
+        let wids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for wid in wids {
+            if let Some(win) = self.windows.get_mut(&wid) {
+                win.cached_extensions = items.clone();
+            }
+            self.sync_window(wid);
+        }
+    }
+
     fn privacy_stats(&self, window_id: WindowId) -> (usize, usize) {
         let adblock_rules = self
             .nav_policy
@@ -232,6 +318,7 @@ impl BrowserApp {
         let ctx_pool = ContextPool::new(
             self.paths.default_profile_dir.clone(),
             self.paths.containers_dir.clone(),
+            self.paths.extensions_dir.clone(),
         );
         let mut win = BrowserWindow::create(
             target,
@@ -340,6 +427,7 @@ impl BrowserApp {
         }
 
         let wid = win.id;
+        win.cached_extensions = self.extension_toolbar_items();
         self.windows.insert(wid, win);
         self.refresh_bookmarks_cache(wid);
         Ok(())
@@ -347,7 +435,7 @@ impl BrowserApp {
 
     fn open_new_window(&mut self, target: &EventLoopWindowTarget<AppEvent>, is_private: bool) {
         let pool = if is_private {
-            match ContextPool::new_private() {
+            match ContextPool::new_private(self.paths.extensions_dir.clone()) {
                 Ok(p) => p,
                 Err(e) => {
                     warn!("Failed to create private temp profile: {e}");
@@ -358,6 +446,7 @@ impl BrowserApp {
             ContextPool::new(
                 self.paths.default_profile_dir.clone(),
                 self.paths.containers_dir.clone(),
+                self.paths.extensions_dir.clone(),
             )
         };
 
@@ -385,6 +474,7 @@ impl BrowserApp {
                     self.proxy.clone(),
                 );
                 let wid = win.id;
+                win.cached_extensions = self.extension_toolbar_items();
                 self.windows.insert(wid, win);
                 self.refresh_bookmarks_cache(wid);
             }
@@ -572,6 +662,24 @@ impl BrowserApp {
                         );
                         return;
                     }
+                    let is_ext_mgmt = matches!(
+                        cmd,
+                        ChromeCommand::ListExtensions
+                            | ChromeCommand::InstallXpiFile
+                            | ChromeCommand::InstallAmoAddon { .. }
+                            | ChromeCommand::SearchAmoAddons { .. }
+                            | ChromeCommand::ToggleExtension { .. }
+                            | ChromeCommand::RemoveExtension { .. }
+                            | ChromeCommand::OpenExtensionPopup { .. }
+                            | ChromeCommand::OpenExtensionOptions { .. }
+                    );
+                    if is_ext_mgmt && !is_addons_tab_url(&tab_url) {
+                        warn!(
+                            "Blocked extension management IPC from non-addons tab {} (url={})",
+                            tab_id, tab_url
+                        );
+                        return;
+                    }
                     self.handle_chrome_command(window_id, Some(tab_id), cmd, target);
                 }
                 Err(e) => warn!("Invalid content IPC payload: {e}"),
@@ -705,6 +813,28 @@ impl BrowserApp {
                     let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
                     if let Some(win) = self.windows.get_mut(&window_id) {
                         win.mark_tab_first_paint_ready(&tab_id, &cfg);
+                        if let Some(wv) = win.tab_webviews.get(&tab_id) {
+                            if let Some(script) = build_extension_injection_script(
+                                &self.extensions,
+                                &self.ext_storage,
+                                &display_url,
+                            ) {
+                                let _ = wv.evaluate_script(&script);
+                            } else if let Some(rest) =
+                                display_url.strip_prefix("rustplorer://ext/")
+                            {
+                                if let Some((ext_id, _)) = rest.split_once('/') {
+                                    if let Some(ext) =
+                                        self.extensions.iter().find(|e| e.id == ext_id)
+                                    {
+                                        let empty = HashMap::new();
+                                        let st = self.ext_storage.get(&ext.id).unwrap_or(&empty);
+                                        let init_js = build_extension_page_init_script(ext, st);
+                                        let _ = wv.evaluate_script(&init_js);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if is_active_or_split || url_changed || is_finished {
@@ -1092,6 +1222,63 @@ impl BrowserApp {
                     win.mark_tab_first_paint_ready(&tab_id, &cfg);
                 }
             }
+            AppEvent::AmoSearchDone {
+                window_id,
+                tab_id,
+                query,
+                results,
+                error,
+            } => {
+                if let Some(win) = self.windows.get(&window_id) {
+                    win.push_host_event(
+                        tab_id.as_deref(),
+                        &HostEvent::AmoSearchResults {
+                            query,
+                            results,
+                            error,
+                        },
+                    );
+                }
+            }
+            AppEvent::XpiInstallDone {
+                window_id,
+                tab_id,
+                result,
+            } => match *result {
+                Ok(ext) => {
+                    let ext_name = ext.name.clone();
+                    if let Err(e) = self.storage.upsert_extension(ext) {
+                        warn!("Failed to persist installed extension: {e}");
+                    }
+                    self.extensions = self.storage.list_extensions().unwrap_or_default();
+                    self.sync_extensions_to_windows();
+                    let infos = self.extension_infos();
+                    if let Some(win) = self.windows.get(&window_id) {
+                        win.push_host_event(
+                            tab_id.as_deref(),
+                            &HostEvent::ExtensionsData { extensions: infos },
+                        );
+                        win.push_host_event(
+                            None,
+                            &HostEvent::Toast {
+                                message: format!("Installed extension: {ext_name}"),
+                                kind: "success".into(),
+                            },
+                        );
+                    }
+                }
+                Err(err) => {
+                    if let Some(win) = self.windows.get(&window_id) {
+                        win.push_host_event(
+                            None,
+                            &HostEvent::Toast {
+                                message: format!("Extension install failed: {err}"),
+                                kind: "error".into(),
+                            },
+                        );
+                    }
+                }
+            },
         }
     }
 
@@ -1400,6 +1587,16 @@ impl BrowserApp {
                         None,
                         ChromeCommand::NewTab {
                             url: Some("about:settings".into()),
+                            group_id: None,
+                            active: true,
+                        },
+                        target,
+                    ),
+                    "addons" | "extensions" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::NewTab {
+                            url: Some("about:addons".into()),
                             group_id: None,
                             active: true,
                         },
@@ -2960,6 +3157,203 @@ impl BrowserApp {
                 }
                 drop(cfg);
                 self.sync_window(window_id);
+            }
+            ChromeCommand::ListExtensions => {
+                let infos = self.extension_infos();
+                if let Some(win) = self.windows.get(&window_id) {
+                    win.push_host_event(
+                        source_tab_id.as_deref(),
+                        &HostEvent::ExtensionsData { extensions: infos },
+                    );
+                }
+            }
+            ChromeCommand::InstallXpiFile => {
+                if let Some(file_path) = rfd::FileDialog::new()
+                    .add_filter("Firefox Extension", &["xpi", "zip"])
+                    .pick_file()
+                {
+                    let res = std::fs::read(&file_path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|bytes| {
+                            install_xpi_bytes(
+                                &bytes,
+                                &self.paths.extensions_dir,
+                                &file_path.to_string_lossy(),
+                            )
+                            .map_err(|e| e.to_string())
+                        });
+                    let _ = self.proxy.send_event(AppEvent::XpiInstallDone {
+                        window_id,
+                        tab_id: source_tab_id,
+                        result: Box::new(res),
+                    });
+                }
+            }
+            ChromeCommand::InstallAmoAddon { download_url } => {
+                let client = self.http_client.clone();
+                let ext_dir = self.paths.extensions_dir.clone();
+                let proxy = self.proxy.clone();
+                self.runtime.spawn(async move {
+                    let res = match download_amo_xpi(&client, &download_url).await {
+                        Ok(bytes) => install_xpi_bytes(&bytes, &ext_dir, &download_url)
+                            .map_err(|e| e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    let _ = proxy.send_event(AppEvent::XpiInstallDone {
+                        window_id,
+                        tab_id: source_tab_id,
+                        result: Box::new(res),
+                    });
+                });
+            }
+            ChromeCommand::SearchAmoAddons { query } => {
+                let client = self.http_client.clone();
+                let proxy = self.proxy.clone();
+                self.runtime.spawn(async move {
+                    match search_amo_addons(&client, &query).await {
+                        Ok(results) => {
+                            let _ = proxy.send_event(AppEvent::AmoSearchDone {
+                                window_id,
+                                tab_id: source_tab_id,
+                                query,
+                                results,
+                                error: None,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = proxy.send_event(AppEvent::AmoSearchDone {
+                                window_id,
+                                tab_id: source_tab_id,
+                                query,
+                                results: Vec::new(),
+                                error: Some(e.to_string()),
+                            });
+                        }
+                    }
+                });
+            }
+            ChromeCommand::ToggleExtension { id, enabled } => {
+                if let Err(e) = self.storage.set_extension_enabled(id.clone(), enabled) {
+                    warn!("Failed to toggle extension {id}: {e}");
+                }
+                self.extensions = self.storage.list_extensions().unwrap_or_default();
+                self.sync_extensions_to_windows();
+                let infos = self.extension_infos();
+                if let Some(win) = self.windows.get(&window_id) {
+                    win.push_host_event(
+                        source_tab_id.as_deref(),
+                        &HostEvent::ExtensionsData { extensions: infos },
+                    );
+                }
+            }
+            ChromeCommand::RemoveExtension { id } => {
+                let ext_dir_to_remove = self
+                    .extensions
+                    .iter()
+                    .find(|e| e.id == id)
+                    .map(|e| e.install_dir.clone());
+                if let Err(e) = self.storage.delete_extension(id.clone()) {
+                    warn!("Failed to delete extension {id} from DB: {e}");
+                }
+                self.ext_storage.remove(&id);
+                if let Some(dir_str) = ext_dir_to_remove {
+                    if let (Ok(root_canon), Ok(target_canon)) = (
+                        std::fs::canonicalize(&self.paths.extensions_dir),
+                        std::fs::canonicalize(&dir_str),
+                    ) {
+                        if target_canon.starts_with(&root_canon) && target_canon != root_canon {
+                            let _ = std::fs::remove_dir_all(&target_canon);
+                        }
+                    }
+                }
+                self.extensions = self.storage.list_extensions().unwrap_or_default();
+                self.sync_extensions_to_windows();
+                let infos = self.extension_infos();
+                if let Some(win) = self.windows.get(&window_id) {
+                    win.push_host_event(
+                        source_tab_id.as_deref(),
+                        &HostEvent::ExtensionsData { extensions: infos },
+                    );
+                }
+            }
+            ChromeCommand::OpenExtensionPopup { ext_id, x, y } => {
+                if let Some(ext) = self
+                    .extensions
+                    .iter()
+                    .find(|e| e.id == ext_id && e.enabled)
+                {
+                    if let Some(popup_rel) = ext.popup_path.as_deref() {
+                        let url = format!(
+                            "rustplorer://ext/{}/{}",
+                            ext.id,
+                            popup_rel.trim_start_matches('/')
+                        );
+                        let empty = HashMap::new();
+                        let st = self.ext_storage.get(&ext.id).unwrap_or(&empty);
+                        let init_script = build_extension_page_init_script(ext, st);
+                        let title = ext.name.clone();
+                        if let Some(win) = self.windows.get_mut(&window_id) {
+                            win.open_extension_popup(
+                                &title,
+                                &url,
+                                init_script,
+                                x,
+                                y,
+                                target,
+                                &self.config,
+                                &self.user_chrome_css,
+                                self.proxy.clone(),
+                            );
+                        }
+                    }
+                }
+            }
+            ChromeCommand::OpenExtensionOptions { ext_id } => {
+                if let Some(ext) = self.extensions.iter().find(|e| e.id == ext_id) {
+                    if let Some(opt_rel) = ext.options_path.as_deref() {
+                        let url = format!(
+                            "rustplorer://ext/{}/{}",
+                            ext.id,
+                            opt_rel.trim_start_matches('/')
+                        );
+                        self.handle_chrome_command(
+                            window_id,
+                            None,
+                            ChromeCommand::NewTab {
+                                url: Some(url),
+                                group_id: None,
+                                active: true,
+                            },
+                            target,
+                        );
+                    }
+                }
+            }
+            ChromeCommand::ExtStorageSet { ext_id, items } => {
+                if self.extensions.iter().any(|e| e.id == ext_id) {
+                    let entry = self.ext_storage.entry(ext_id.clone()).or_default();
+                    for (k, v) in &items {
+                        entry.insert(k.clone(), v.clone());
+                    }
+                    self.storage.set_ext_storage_fire_and_forget(ext_id, items);
+                }
+            }
+            ChromeCommand::ExtStorageRemove { ext_id, keys } => {
+                if self.extensions.iter().any(|e| e.id == ext_id) {
+                    if let Some(entry) = self.ext_storage.get_mut(&ext_id) {
+                        for k in &keys {
+                            entry.remove(k);
+                        }
+                    }
+                    self.storage
+                        .remove_ext_storage_fire_and_forget(ext_id, keys);
+                }
+            }
+            ChromeCommand::ExtStorageClear { ext_id }
+                if self.extensions.iter().any(|e| e.id == ext_id) =>
+            {
+                self.ext_storage.remove(&ext_id);
+                self.storage.clear_ext_storage_fire_and_forget(ext_id);
             }
             _ => {}
         }

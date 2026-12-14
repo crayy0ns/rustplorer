@@ -1,4 +1,5 @@
 pub mod adblock;
+pub mod extensions;
 pub mod memory;
 pub mod omnibox;
 pub mod privacy_check;

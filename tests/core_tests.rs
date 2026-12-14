@@ -1260,3 +1260,271 @@ fn test_privacy_ipc_privilege_and_about_protocol() {
     assert!(is_command_allowed_from_content(&ChromeCommand::GetPrivacyReport, true));
     assert!(is_command_allowed_from_content(&ChromeCommand::RunPrivacyCheck, true));
 }
+
+#[test]
+fn test_theme_token_defaults() {
+    let cfg = AppConfig::default();
+    assert_eq!(cfg.appearance.accent_color, "#4c8bf5");
+    assert!(!cfg.general.pinned_shortcuts.is_empty());
+    for item in &cfg.general.pinned_shortcuts {
+        assert_eq!(item.icon, "", "SpeedDialItem default icon should be empty");
+    }
+}
+
+fn build_test_xpi(files: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in files {
+            writer.start_file(*name, opts).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+#[test]
+fn test_extension_xpi_install_mv2_mv3_and_i18n() {
+    use rustplorer::core::extensions::{
+        build_extension_injection_script, install_xpi_bytes,
+    };
+    use std::collections::HashMap;
+
+    let tmp = TempDir::new().unwrap();
+    let ext_root = tmp.path().join("extensions");
+
+    // MV2 with __MSG_*__ i18n and browser_specific_settings.gecko.id
+    let mv2_manifest = br#"{
+        "manifest_version": 2,
+        "name": "__MSG_extName__",
+        "version": "1.2.3",
+        "description": "__MSG_extDesc__",
+        "default_locale": "en",
+        "permissions": ["storage", "webRequestBlocking"],
+        "browser_action": {
+            "default_popup": "popup.html",
+            "default_icon": { "48": "icon.png" }
+        },
+        "content_scripts": [{
+            "matches": ["*://*.example.com/*"],
+            "exclude_matches": ["https://blocked.example.com/*"],
+            "js": ["content.js"],
+            "css": ["style.css"]
+        }],
+        "browser_specific_settings": {
+            "gecko": { "id": "test-mv2@example.org" }
+        }
+    }"#;
+    let messages_en = br#"{
+        "extName": { "message": "Cool MV2 Ext" },
+        "extDesc": { "message": "Enhances example.com" }
+    }"#;
+    let xpi_mv2 = build_test_xpi(&[
+        ("manifest.json", mv2_manifest),
+        ("_locales/en/messages.json", messages_en),
+        ("popup.html", b"<h1>Popup</h1>"),
+        ("icon.png", b"\x89PNG\r\n\x1a\n"),
+        ("content.js", b"window.__TEST_EXT = true;"),
+        ("style.css", b"body { outline: 1px solid red; }"),
+    ]);
+
+    let rec = install_xpi_bytes(&xpi_mv2, &ext_root, "https://addons.mozilla.org/test.xpi").unwrap();
+    assert_eq!(rec.id, "test-mv2@example.org");
+    assert_eq!(rec.name, "Cool MV2 Ext");
+    assert_eq!(rec.description, "Enhances example.com");
+    assert_eq!(rec.version, "1.2.3");
+    assert_eq!(rec.popup_path.as_deref(), Some("popup.html"));
+    assert_eq!(rec.icon_path.as_deref(), Some("icon.png"));
+    assert_eq!(rec.compat_status, "partial");
+    assert!(rec.compat_notes.contains("webRequestBlocking"));
+
+    // Verify injection script generation and internal-page exclusion
+    let mut storage = HashMap::new();
+    let mut ext_map = HashMap::new();
+    ext_map.insert("k".to_string(), serde_json::json!("v"));
+    storage.insert(rec.id.clone(), ext_map);
+
+    let injected = build_extension_injection_script(std::slice::from_ref(&rec), &storage, "https://sub.example.com/page");
+    assert!(injected.is_some());
+    let script = injected.unwrap();
+    assert!(script.contains("window.__TEST_EXT = true;"));
+    assert!(script.contains("browser = __api"));
+    assert!(script.contains("chrome = __api"));
+
+    assert!(build_extension_injection_script(std::slice::from_ref(&rec), &storage, "https://blocked.example.com/page").is_none());
+    assert!(build_extension_injection_script(std::slice::from_ref(&rec), &storage, "about:addons").is_none());
+    assert!(build_extension_injection_script(std::slice::from_ref(&rec), &storage, "rustplorer://about/settings").is_none());
+
+    // MV3 with action & host_permissions
+    let mv3_manifest = br#"{
+        "manifest_version": 3,
+        "name": "MV3 Helper",
+        "version": "2.0.0",
+        "host_permissions": ["<all_urls>"],
+        "action": { "default_popup": "/ui/pop.html", "default_icon": "logo.svg" },
+        "options_ui": { "page": "options.html" }
+    }"#;
+    let xpi_mv3 = build_test_xpi(&[
+        ("manifest.json", mv3_manifest),
+        ("ui/pop.html", b"<div>MV3</div>"),
+        ("options.html", b"<div>Options</div>"),
+        ("logo.svg", b"<svg></svg>"),
+    ]);
+    let rec3 = install_xpi_bytes(&xpi_mv3, &ext_root, "local").unwrap();
+    assert_eq!(rec3.name, "MV3 Helper");
+    assert_eq!(rec3.popup_path.as_deref(), Some("ui/pop.html"));
+    assert_eq!(rec3.options_path.as_deref(), Some("options.html"));
+    assert_eq!(rec3.icon_path.as_deref(), Some("logo.svg"));
+    assert_eq!(rec3.compat_status, "full");
+}
+
+#[test]
+fn test_extension_zip_slip_rejection() {
+    use rustplorer::core::extensions::install_xpi_bytes;
+
+    let tmp = TempDir::new().unwrap();
+    let ext_root = tmp.path().join("extensions");
+
+    for bad_path in ["../evil.js", "a/../../evil.js", "C:\\evil.js", "/etc/passwd"] {
+        let bad_xpi = build_test_xpi(&[
+            ("manifest.json", br#"{"manifest_version":2,"name":"Bad","version":"1.0"}"#),
+            (bad_path, b"evil"),
+        ]);
+        let res = install_xpi_bytes(&bad_xpi, &ext_root, "local");
+        assert!(res.is_err(), "Expected ZIP-slip rejection for path: {bad_path}");
+    }
+}
+
+#[test]
+fn test_extension_match_patterns_and_amo_url_validation() {
+    use rustplorer::core::extensions::{is_valid_amo_download_url, matches_pattern};
+
+    assert!(matches_pattern("<all_urls>", "https://example.com/a/b"));
+    assert!(matches_pattern("<all_urls>", "http://localhost:8080/test"));
+    assert!(!matches_pattern("<all_urls>", "about:addons"));
+    assert!(!matches_pattern("<all_urls>", "rustplorer://about/settings"));
+
+    assert!(matches_pattern("*://*.github.com/*", "https://github.com/rust-lang"));
+    assert!(matches_pattern("*://*.github.com/*", "https://gist.github.com/foo"));
+    assert!(!matches_pattern("*://*.github.com/*", "https://notgithub.com/foo"));
+    assert!(matches_pattern("https://example.com/docs/*", "https://example.com/docs/intro.html"));
+    assert!(!matches_pattern("https://example.com/docs/*", "https://example.com/blog/post"));
+
+    assert!(is_valid_amo_download_url("https://addons.mozilla.org/firefox/downloads/file/123/ext.xpi"));
+    assert!(is_valid_amo_download_url("https://cdn.addons.mozilla.net/files/ext.xpi"));
+    assert!(!is_valid_amo_download_url("http://addons.mozilla.org/ext.xpi"));
+    assert!(!is_valid_amo_download_url("https://evil-mozilla.net/ext.xpi"));
+    assert!(!is_valid_amo_download_url("https://user:pass@addons.mozilla.org/ext.xpi"));
+}
+
+#[test]
+fn test_rustplorer_ext_protocol_path_safety() {
+    use rustplorer::browser::protocol::{handle_rustplorer_protocol, resolve_about_to_protocol};
+    use wry::http::Request;
+
+    assert_eq!(resolve_about_to_protocol("about:addons"), "rustplorer://about/addons");
+
+    let tmp = TempDir::new().unwrap();
+    let ext_root = tmp.path().join("extensions");
+    let ext_dir = ext_root.join("my-ext@test");
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    std::fs::write(ext_dir.join("popup.html"), b"<html>OK</html>").unwrap();
+    std::fs::write(tmp.path().join("secret.txt"), b"SECRET").unwrap();
+
+    let cfg = AppConfig::default();
+
+    let req_ok = Request::builder()
+        .uri("rustplorer://ext/my-ext@test/popup.html")
+        .body(Vec::new())
+        .unwrap();
+    let resp_ok = handle_rustplorer_protocol(req_ok, &cfg, "", Some(&ext_root));
+    assert_eq!(resp_ok.status().as_u16(), 200);
+    assert_eq!(resp_ok.body().as_ref(), b"<html>OK</html>");
+
+    let req_trav = Request::builder()
+        .uri("rustplorer://ext/my-ext@test/../../secret.txt")
+        .body(Vec::new())
+        .unwrap();
+    let resp_trav = handle_rustplorer_protocol(req_trav, &cfg, "", Some(&ext_root));
+    assert_ne!(resp_trav.status().as_u16(), 200);
+
+    let req_addons = Request::builder()
+        .uri("rustplorer://about/addons")
+        .body(Vec::new())
+        .unwrap();
+    let resp_addons = handle_rustplorer_protocol(req_addons, &cfg, "", Some(&ext_root));
+    assert_eq!(resp_addons.status().as_u16(), 200);
+}
+
+#[test]
+fn test_sqlite_extension_crud_and_storage() {
+    use rustplorer::core::extensions::ExtensionRecord;
+    use std::collections::HashMap;
+
+    let db = Database::open_in_memory().unwrap();
+    let rec = ExtensionRecord {
+        id: "ext-1@test".into(),
+        name: "Ext One".into(),
+        version: "1.0".into(),
+        description: "Test".into(),
+        enabled: true,
+        install_dir: "/tmp/ext-1".into(),
+        source_url: "local".into(),
+        manifest_json: "{}".into(),
+        popup_path: Some("popup.html".into()),
+        options_path: None,
+        icon_path: None,
+        compat_status: "full".into(),
+        compat_notes: "".into(),
+        installed_at: 1000,
+    };
+
+    db.upsert_extension( &rec).unwrap();
+    let list = db.list_extensions().unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].enabled);
+
+    db.set_extension_enabled("ext-1@test", false).unwrap();
+    assert!(!db.list_extensions().unwrap()[0].enabled);
+
+    let mut items = HashMap::new();
+    items.insert("theme".to_string(), serde_json::json!("dark"));
+    items.insert("count".to_string(), serde_json::json!(42));
+    db.set_ext_storage("ext-1@test", &items).unwrap();
+    let loaded = db.get_ext_storage("ext-1@test").unwrap();
+    assert_eq!(loaded.get("count"), Some(&serde_json::json!(42)));
+
+    db.remove_ext_storage("ext-1@test", &["theme".to_string()]).unwrap();
+    assert!(!db.get_ext_storage("ext-1@test").unwrap().contains_key("theme"));
+
+    db.clear_ext_storage("ext-1@test").unwrap();
+    assert!(db.get_ext_storage("ext-1@test").unwrap().is_empty());
+
+    db.delete_extension("ext-1@test").unwrap();
+    assert!(db.list_extensions().unwrap().is_empty());
+}
+
+#[test]
+fn test_extension_ipc_security_boundaries() {
+    use rustplorer::ipc::{is_addons_tab_url, is_allowed_tab_navigation};
+
+    assert!(!is_command_allowed_from_content(&ChromeCommand::ListExtensions, false));
+    assert!(!is_command_allowed_from_content(&ChromeCommand::RemoveExtension { id: "x".into() }, false));
+    assert!(is_command_allowed_from_content(&ChromeCommand::ListExtensions, true));
+    assert!(is_command_allowed_from_content(&ChromeCommand::ExtStorageClear { ext_id: "x".into() }, false));
+
+    assert!(is_addons_tab_url("about:addons"));
+    assert!(is_addons_tab_url("rustplorer://about/addons"));
+    assert!(!is_addons_tab_url("about:settings"));
+    assert!(!is_addons_tab_url("https://example.com"));
+
+    assert!(!is_allowed_tab_navigation("rustplorer://ext/foo/options.html", None));
+    assert!(is_allowed_tab_navigation(
+        "rustplorer://ext/foo/options.html",
+        Some("rustplorer://ext/foo/options.html")
+    ));
+}

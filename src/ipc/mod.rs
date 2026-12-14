@@ -1,6 +1,7 @@
 pub mod internal_pages;
 
 use crate::config::{AppConfig, ReaderTheme, TabLayout};
+use crate::core::extensions::{AmoAddonResult, ExtensionInfo, ExtensionToolbarItem};
 use crate::core::omnibox::AutocompleteItem;
 use crate::core::privacy_check::PrivacyReport;
 use crate::core::reader::ReaderArticle;
@@ -337,6 +338,42 @@ pub enum ChromeCommand {
         active: bool,
     },
     ToggleFullscreen,
+
+    // Extensions / Add-ons
+    ListExtensions,
+    InstallXpiFile,
+    InstallAmoAddon {
+        download_url: String,
+    },
+    SearchAmoAddons {
+        query: String,
+    },
+    ToggleExtension {
+        id: String,
+        enabled: bool,
+    },
+    RemoveExtension {
+        id: String,
+    },
+    OpenExtensionPopup {
+        ext_id: String,
+        x: f64,
+        y: f64,
+    },
+    OpenExtensionOptions {
+        ext_id: String,
+    },
+    ExtStorageSet {
+        ext_id: String,
+        items: std::collections::HashMap<String, serde_json::Value>,
+    },
+    ExtStorageRemove {
+        ext_id: String,
+        keys: Vec<String>,
+    },
+    ExtStorageClear {
+        ext_id: String,
+    },
 }
 
 /// Returns true only when the IPC message originates from a trusted internal `about:*` / `rustplorer://about/*` page.
@@ -423,7 +460,8 @@ pub fn is_allowed_tab_navigation(url: &str, authorized_internal_url: Option<&str
     };
     match parsed.scheme() {
         "rustplorer" => {
-            if parsed.host_str() != Some("about") {
+            let host = parsed.host_str();
+            if host != Some("about") && host != Some("ext") {
                 return false;
             }
             let target = normalize_internal_about_target(trimmed);
@@ -461,7 +499,10 @@ pub fn is_command_allowed_from_content(cmd: &ChromeCommand, is_internal: bool) -
         | ChromeCommand::PageRegionSelected { .. }
         | ChromeCommand::PageShortcut { .. }
         | ChromeCommand::PageToast { .. }
-        | ChromeCommand::PageFullscreen { .. } => true,
+        | ChromeCommand::PageFullscreen { .. }
+        | ChromeCommand::ExtStorageSet { .. }
+        | ChromeCommand::ExtStorageRemove { .. }
+        | ChromeCommand::ExtStorageClear { .. } => true,
         ChromeCommand::PageSpaNav { url, .. } => is_safe_web_link_url(url, is_internal),
         ChromeCommand::OpenLinkInTab { url, .. } => is_safe_web_link_url(url, is_internal),
         ChromeCommand::OpenLinkInSplit { url } => is_safe_web_link_url(url, is_internal),
@@ -500,9 +541,26 @@ pub fn is_command_allowed_from_content(cmd: &ChromeCommand, is_internal: bool) -
                 | ChromeCommand::NewTab { .. }
                 | ChromeCommand::UpdateReaderPrefs { .. }
                 | ChromeCommand::ToggleReaderMode
+                | ChromeCommand::ListExtensions
+                | ChromeCommand::InstallXpiFile
+                | ChromeCommand::InstallAmoAddon { .. }
+                | ChromeCommand::SearchAmoAddons { .. }
+                | ChromeCommand::ToggleExtension { .. }
+                | ChromeCommand::RemoveExtension { .. }
+                | ChromeCommand::OpenExtensionPopup { .. }
+                | ChromeCommand::OpenExtensionOptions { .. }
         ),
         _ => false,
     }
+}
+
+/// Returns true only when `tab_url` is the internal `about:addons` page.
+pub fn is_addons_tab_url(tab_url: &str) -> bool {
+    let low = tab_url.trim().to_ascii_lowercase();
+    low == "about:addons"
+        || low.starts_with("about:addons?")
+        || low == "rustplorer://about/addons"
+        || low.starts_with("rustplorer://about/addons?")
 }
 
 /// Full UI state snapshot pushed to the browser chrome WebView.
@@ -546,6 +604,7 @@ pub struct ChromeStateSnapshot {
     pub live_process_count: usize,
     pub lazy_background_tabs: bool,
     pub is_fullscreen: bool,
+    pub extensions: Vec<ExtensionToolbarItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -630,5 +689,13 @@ pub enum HostEvent {
         active: bool,
         decoy_title: String,
         decoy_mode: String,
+    },
+    ExtensionsData {
+        extensions: Vec<ExtensionInfo>,
+    },
+    AmoSearchResults {
+        query: String,
+        results: Vec<AmoAddonResult>,
+        error: Option<String>,
     },
 }

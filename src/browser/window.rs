@@ -5,6 +5,7 @@ use crate::browser::webview_host::{
     ContextPool, NavPolicy,
 };
 use crate::config::{AppConfig, TabLayout, ThemeMode};
+use crate::core::extensions::ExtensionToolbarItem;
 use crate::core::reader::ReaderStore;
 use crate::core::shortcuts::ShortcutMap;
 use crate::core::tabs::{TabId, TabManager};
@@ -77,6 +78,7 @@ pub struct BrowserWindow {
     pub has_dismissable_overlay: Arc<AtomicBool>,
     pub overlay: OverlayState,
     pub cached_toolbar_bookmarks: Vec<Bookmark>,
+    pub cached_extensions: Vec<ExtensionToolbarItem>,
     pub cached_bookmarks_version: u64,
     pub cached_active_bookmarked: bool,
     pub panic_active: bool,
@@ -171,6 +173,7 @@ impl BrowserWindow {
             has_dismissable_overlay: Arc::new(AtomicBool::new(false)),
             overlay: OverlayState::default(),
             cached_toolbar_bookmarks: Vec::new(),
+            cached_extensions: Vec::new(),
             cached_bookmarks_version: 0,
             cached_active_bookmarked: false,
             panic_active: false,
@@ -1014,6 +1017,7 @@ impl BrowserWindow {
             live_process_count: self.live_process_count,
             lazy_background_tabs: config.tabs.lazy_background_tabs,
             is_fullscreen: self.is_fullscreen,
+            extensions: self.cached_extensions.clone(),
         };
 
         self.push_host_event(None, &HostEvent::StateSync { state: snap });
@@ -1033,9 +1037,9 @@ impl BrowserWindow {
 
     pub fn sync_webview_theme_backgrounds(&self, theme: ThemeMode) {
         let bg = if theme == ThemeMode::Light {
-            (247, 248, 250, 255)
+            (246, 247, 249, 255)
         } else {
-            (20, 20, 27, 255)
+            (24, 24, 27, 255)
         };
         let _ = self.chrome_webview.set_background_color(bg);
         for wv in self.tab_webviews.values() {
@@ -1142,6 +1146,34 @@ impl BrowserWindow {
             width,
             popup_h,
             "rustplorer://chrome/popup.html",
+            Some(init_script),
+            config,
+            user_chrome_css,
+            proxy,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_extension_popup(
+        &mut self,
+        title: &str,
+        url: &str,
+        init_script: String,
+        lx: f64,
+        ly: f64,
+        event_loop: &EventLoopWindowTarget<AppEvent>,
+        config: &Arc<RwLock<AppConfig>>,
+        user_chrome_css: &Arc<String>,
+        proxy: EventLoopProxy<AppEvent>,
+    ) {
+        self.spawn_popup_window(
+            event_loop,
+            title,
+            lx,
+            ly,
+            360.0,
+            480.0,
+            url,
             Some(init_script),
             config,
             user_chrome_css,

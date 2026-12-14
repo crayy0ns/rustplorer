@@ -1,12 +1,14 @@
 pub mod bookmarks;
 pub mod db;
 pub mod downloads;
+pub mod extensions;
 pub mod goon;
 pub mod history;
 pub mod notes;
 pub mod permissions;
 pub mod session;
 
+use crate::core::extensions::ExtensionRecord;
 use crate::error::{BrowserError, Result};
 use bookmarks::Bookmark;
 use db::Database;
@@ -16,6 +18,7 @@ use history::{ClearTimeRange, HistoryEntry};
 use notes::QuickNote;
 use permissions::SitePermissions;
 use session::{SessionGroupRecord, SessionSnapshot, SessionTabRecord};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
@@ -186,6 +189,40 @@ enum DbCmd {
     },
     ClearGoonStash {
         reply: Reply<usize>,
+    },
+    ListExtensions {
+        reply: Reply<Vec<ExtensionRecord>>,
+    },
+    UpsertExtension {
+        ext: Box<ExtensionRecord>,
+        reply: Reply<()>,
+    },
+    SetExtensionEnabled {
+        id: String,
+        enabled: bool,
+        reply: Reply<()>,
+    },
+    DeleteExtension {
+        id: String,
+        reply: Reply<()>,
+    },
+    GetExtStorage {
+        ext_id: String,
+        reply: Reply<HashMap<String, serde_json::Value>>,
+    },
+    ListAllExtStorage {
+        reply: Reply<HashMap<String, HashMap<String, serde_json::Value>>>,
+    },
+    SetExtStorage {
+        ext_id: String,
+        items: HashMap<String, serde_json::Value>,
+    },
+    RemoveExtStorage {
+        ext_id: String,
+        keys: Vec<String>,
+    },
+    ClearExtStorage {
+        ext_id: String,
     },
     ShrinkMemory,
     Shutdown,
@@ -420,6 +457,39 @@ impl StorageService {
                         }
                         DbCmd::ClearGoonStash { reply } => {
                             let _ = reply.send(db.clear_goon_stash());
+                        }
+                        DbCmd::ListExtensions { reply } => {
+                            let _ = reply.send(db.list_extensions());
+                        }
+                        DbCmd::UpsertExtension { ext, reply } => {
+                            let _ = reply.send(db.upsert_extension(&ext));
+                        }
+                        DbCmd::SetExtensionEnabled { id, enabled, reply } => {
+                            let _ = reply.send(db.set_extension_enabled(&id, enabled));
+                        }
+                        DbCmd::DeleteExtension { id, reply } => {
+                            let _ = reply.send(db.delete_extension(&id));
+                        }
+                        DbCmd::GetExtStorage { ext_id, reply } => {
+                            let _ = reply.send(db.get_ext_storage(&ext_id));
+                        }
+                        DbCmd::ListAllExtStorage { reply } => {
+                            let _ = reply.send(db.list_all_ext_storage());
+                        }
+                        DbCmd::SetExtStorage { ext_id, items } => {
+                            if let Err(e) = db.set_ext_storage(&ext_id, &items) {
+                                warn!("Failed to persist ext storage: {e}");
+                            }
+                        }
+                        DbCmd::RemoveExtStorage { ext_id, keys } => {
+                            if let Err(e) = db.remove_ext_storage(&ext_id, &keys) {
+                                warn!("Failed to remove ext storage: {e}");
+                            }
+                        }
+                        DbCmd::ClearExtStorage { ext_id } => {
+                            if let Err(e) = db.clear_ext_storage(&ext_id) {
+                                warn!("Failed to clear ext storage: {e}");
+                            }
                         }
                         DbCmd::ShrinkMemory => {
                             db.shrink_memory();
@@ -718,5 +788,50 @@ impl StorageService {
 
     pub fn delete_note(&self, id: i64) -> Result<usize> {
         self.request(|reply| DbCmd::DeleteNote { id, reply })
+    }
+
+    pub fn list_extensions(&self) -> Result<Vec<ExtensionRecord>> {
+        self.request(|reply| DbCmd::ListExtensions { reply })
+    }
+
+    pub fn upsert_extension(&self, ext: ExtensionRecord) -> Result<()> {
+        self.request(|reply| DbCmd::UpsertExtension {
+            ext: Box::new(ext),
+            reply,
+        })
+    }
+
+    pub fn set_extension_enabled(&self, id: String, enabled: bool) -> Result<()> {
+        self.request(|reply| DbCmd::SetExtensionEnabled { id, enabled, reply })
+    }
+
+    pub fn delete_extension(&self, id: String) -> Result<()> {
+        self.request(|reply| DbCmd::DeleteExtension { id, reply })
+    }
+
+    pub fn get_ext_storage(&self, ext_id: String) -> Result<HashMap<String, serde_json::Value>> {
+        self.request(|reply| DbCmd::GetExtStorage { ext_id, reply })
+    }
+
+    pub fn list_all_ext_storage(
+        &self,
+    ) -> Result<HashMap<String, HashMap<String, serde_json::Value>>> {
+        self.request(|reply| DbCmd::ListAllExtStorage { reply })
+    }
+
+    pub fn set_ext_storage_fire_and_forget(
+        &self,
+        ext_id: String,
+        items: HashMap<String, serde_json::Value>,
+    ) {
+        let _ = self.tx.send(DbCmd::SetExtStorage { ext_id, items });
+    }
+
+    pub fn remove_ext_storage_fire_and_forget(&self, ext_id: String, keys: Vec<String>) {
+        let _ = self.tx.send(DbCmd::RemoveExtStorage { ext_id, keys });
+    }
+
+    pub fn clear_ext_storage_fire_and_forget(&self, ext_id: String) {
+        let _ = self.tx.send(DbCmd::ClearExtStorage { ext_id });
     }
 }

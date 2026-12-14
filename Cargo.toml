@@ -37,6 +37,7 @@ arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 xcap = "0.4"
 rfd = "0.15"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

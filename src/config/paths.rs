@@ -17,6 +17,7 @@ pub struct AppPaths {
     pub user_chrome_css: PathBuf,
     pub user_content_css: PathBuf,
     pub default_downloads_dir: PathBuf,
+    pub extensions_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -50,6 +51,7 @@ impl AppPaths {
         let chrome_dir = config_dir.join("chrome");
         let user_chrome_css = chrome_dir.join("userChrome.css");
         let user_content_css = chrome_dir.join("userContent.css");
+        let extensions_dir = data_dir.join("extensions");
 
         Self {
             config_dir,
@@ -64,6 +66,7 @@ impl AppPaths {
             user_chrome_css,
             user_content_css,
             default_downloads_dir,
+            extensions_dir,
         }
     }
 
@@ -78,6 +81,7 @@ impl AppPaths {
             &self.filters_dir,
             &self.chrome_dir,
             &self.default_downloads_dir,
+            &self.extensions_dir,
         ] {
             std::fs::create_dir_all(dir)?;
         }

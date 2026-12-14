@@ -1,3 +1,4 @@
+use crate::core::extensions::{AmoAddonResult, ExtensionRecord};
 use crate::core::shortcuts::ShortcutAction;
 use crate::core::tabs::TabId;
 use crate::ipc::HostEvent;
@@ -99,5 +100,17 @@ pub enum AppEvent {
     RevealTabIfReady {
         window_id: WindowId,
         tab_id: TabId,
+    },
+    AmoSearchDone {
+        window_id: WindowId,
+        tab_id: Option<TabId>,
+        query: String,
+        results: Vec<AmoAddonResult>,
+        error: Option<String>,
+    },
+    XpiInstallDone {
+        window_id: WindowId,
+        tab_id: Option<TabId>,
+        result: Box<std::result::Result<ExtensionRecord, String>>,
     },
 }

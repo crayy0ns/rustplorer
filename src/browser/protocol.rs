@@ -1,5 +1,7 @@
 use crate::config::{AppConfig, ThemeMode};
+use crate::core::extensions::is_safe_relative_path;
 use std::borrow::Cow;
+use std::path::Path;
 use wry::http::{header, Request, Response, StatusCode};
 
 pub const CHROME_HTML: &str = include_str!("../ui/chrome.html");
@@ -18,6 +20,7 @@ pub const READER_HTML: &str = include_str!("../ui/reader.html");
 pub const HTTPS_WARNING_HTML: &str = include_str!("../ui/https_warning.html");
 pub const GOON_HTML: &str = include_str!("../ui/goon.html");
 pub const PRIVACY_HTML: &str = include_str!("../ui/privacy.html");
+pub const ADDONS_HTML: &str = include_str!("../ui/addons.html");
 
 /// Maps `about:*` URLs to internal `rustplorer://about/*` URLs.
 pub fn resolve_about_to_protocol(url: &str) -> String {
@@ -37,6 +40,7 @@ pub fn resolve_about_to_protocol(url: &str) -> String {
             "https-warning" => "rustplorer://about/https-warning",
             "goon" => "rustplorer://about/goon",
             "privacy" => "rustplorer://about/privacy",
+            "addons" | "extensions" => "rustplorer://about/addons",
             _ => "rustplorer://about/newtab",
         };
         if let Some(q) = query {
@@ -82,15 +86,123 @@ fn sanitize_css_color(color: &str) -> String {
     {
         trimmed.to_string()
     } else {
-        "#ff7139".to_string()
+        "#4c8bf5".to_string()
     }
 }
 
-/// Serves `rustplorer://` custom protocol requests for Chrome UI and `about:` internal pages.
+fn mime_for_ext_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("png") => "image/png",
+        Some("svg") => "image/svg+xml",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        _ => "application/octet-stream",
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Serves `rustplorer://ext/<ext_id>/<rel_path>` strictly canonicalized inside `<extensions_dir>/<ext_id>`.
+pub fn serve_extension_asset(
+    extensions_dir: &Path,
+    raw_path: &str,
+) -> (StatusCode, &'static str, Cow<'static, [u8]>) {
+    let trimmed = raw_path.trim_matches('/');
+    let Some((raw_ext_id, raw_rel)) = trimmed.split_once('/') else {
+        return (
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            Cow::Borrowed(b"Missing extension asset path"),
+        );
+    };
+
+    let ext_id = percent_decode(raw_ext_id);
+    let rel_path = percent_decode(raw_rel);
+
+    if ext_id.is_empty()
+        || ext_id == "."
+        || ext_id.contains('/')
+        || ext_id.contains('\\')
+        || !is_safe_relative_path(&ext_id)
+        || !is_safe_relative_path(&rel_path)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            "text/plain; charset=utf-8",
+            Cow::Borrowed(b"Forbidden extension path"),
+        );
+    }
+
+    let Ok(ext_dir) = std::fs::canonicalize(extensions_dir.join(&ext_id)) else {
+        return (
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            Cow::Borrowed(b"Extension not found"),
+        );
+    };
+    let Ok(target) = std::fs::canonicalize(ext_dir.join(rel_path.replace('\\', "/"))) else {
+        return (
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            Cow::Borrowed(b"Extension asset not found"),
+        );
+    };
+    if !target.starts_with(&ext_dir) || !target.is_file() {
+        return (
+            StatusCode::FORBIDDEN,
+            "text/plain; charset=utf-8",
+            Cow::Borrowed(b"Forbidden extension path"),
+        );
+    }
+
+    match std::fs::read(&target) {
+        Ok(bytes) => (StatusCode::OK, mime_for_ext_path(&target), Cow::Owned(bytes)),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            Cow::Borrowed(b"Failed to read extension asset"),
+        ),
+    }
+}
+
+/// Serves `rustplorer://` custom protocol requests for Chrome UI, `about:` internal pages, and `ext` assets.
 pub fn handle_rustplorer_protocol(
     request: Request<Vec<u8>>,
     config: &AppConfig,
     user_chrome_css: &str,
+    extensions_dir: Option<&Path>,
 ) -> Response<Cow<'static, [u8]>> {
     let uri = request.uri().to_string();
     let host = request.uri().host().unwrap_or("");
@@ -189,6 +301,19 @@ pub fn handle_rustplorer_protocol(
             "text/html; charset=utf-8",
             Cow::Borrowed(PRIVACY_HTML.as_bytes()),
         ),
+        ("about", "addons") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(ADDONS_HTML.as_bytes()),
+        ),
+        ("ext", ext_path) => match extensions_dir {
+            Some(dir) => serve_extension_asset(dir, ext_path),
+            None => (
+                StatusCode::NOT_FOUND,
+                "text/plain; charset=utf-8",
+                Cow::Borrowed(b"Extensions directory unavailable"),
+            ),
+        },
         _ => (
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",

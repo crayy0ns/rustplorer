@@ -52,20 +52,22 @@ pub struct ContextPool {
     default_ctx: WebContext,
     container_ctxs: HashMap<GroupId, WebContext>,
     containers_base_dir: PathBuf,
+    extensions_dir: PathBuf,
     private_ctx: Option<(WebContext, TempDir)>,
 }
 
 impl ContextPool {
-    pub fn new(default_dir: PathBuf, containers_base_dir: PathBuf) -> Self {
+    pub fn new(default_dir: PathBuf, containers_base_dir: PathBuf, extensions_dir: PathBuf) -> Self {
         Self {
             default_ctx: WebContext::new(Some(default_dir)),
             container_ctxs: HashMap::new(),
             containers_base_dir,
+            extensions_dir,
             private_ctx: None,
         }
     }
 
-    pub fn new_private() -> Result<Self> {
+    pub fn new_private(extensions_dir: PathBuf) -> Result<Self> {
         let temp_dir = tempfile::tempdir()?;
         let chrome_dir = temp_dir.path().join("chrome");
         let priv_dir = temp_dir.path().join("private");
@@ -76,6 +78,7 @@ impl ContextPool {
             default_ctx: WebContext::new(Some(chrome_dir)),
             container_ctxs: HashMap::new(),
             containers_base_dir: temp_dir.path().to_path_buf(),
+            extensions_dir,
             private_ctx: Some((ctx, temp_dir)),
         })
     }
@@ -201,6 +204,7 @@ fn sanitize_dir_segment(s: &str) -> String {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_chrome_builder<'a>(
     ctx: &'a mut WebContext,
     window_id: WindowId,
@@ -208,6 +212,7 @@ fn prepare_chrome_builder<'a>(
     bounds: Option<Rect>,
     config: &Arc<RwLock<AppConfig>>,
     user_chrome_css: &Arc<String>,
+    extensions_dir: PathBuf,
     proxy: EventLoopProxy<AppEvent>,
 ) -> WebViewBuilder<'a> {
     let cfg_proto = config.clone();
@@ -224,7 +229,7 @@ fn prepare_chrome_builder<'a>(
         .with_clipboard(true)
         .with_custom_protocol("rustplorer".to_string(), move |_id, req| {
             let cfg_guard = cfg_proto.read().unwrap_or_else(|e| e.into_inner());
-            handle_rustplorer_protocol(req, &cfg_guard, &css_proto)
+            handle_rustplorer_protocol(req, &cfg_guard, &css_proto, Some(extensions_dir.as_path()))
         })
         .with_ipc_handler(move |req| {
             let _ = proxy.send_event(AppEvent::ChromeIpc {
@@ -264,15 +269,16 @@ pub fn build_chrome_webview(
         size: LogicalSize::new(size.width.max(100.0), size.height.max(100.0)).into(),
     };
 
+    let ext_dir = ctx_pool.extensions_dir.clone();
     let ctx = ctx_pool.context_for_group(None, false);
     let is_light = {
         let cfg = config.read().unwrap_or_else(|e| e.into_inner());
         cfg.appearance.theme == ThemeMode::Light
     };
     let bg = if is_light {
-        (247, 248, 250, 255)
+        (246, 247, 249, 255)
     } else {
-        (20, 20, 27, 255)
+        (24, 24, 27, 255)
     };
     let builder = prepare_chrome_builder(
         ctx,
@@ -281,6 +287,7 @@ pub fn build_chrome_webview(
         Some(bounds),
         &config,
         &user_chrome_css,
+        ext_dir,
         proxy.clone(),
     )
     .with_background_color(bg);
@@ -304,11 +311,12 @@ pub fn build_popup_webview(
     user_chrome_css: &Arc<String>,
     proxy: EventLoopProxy<AppEvent>,
 ) -> Result<WebView> {
+    let ext_dir = ctx_pool.extensions_dir.clone();
     let ctx = ctx_pool.context_for_group(None, false);
     let bg = if is_light_theme {
-        (246, 247, 250, 255)
+        (246, 247, 249, 255)
     } else {
-        (26, 26, 33, 255)
+        (24, 24, 27, 255)
     };
     let popup_id = popup_window.id();
     let proxy_load = proxy.clone();
@@ -319,6 +327,7 @@ pub fn build_popup_webview(
         None,
         config,
         user_chrome_css,
+        ext_dir,
         proxy,
     )
     .with_background_color(bg)
@@ -364,15 +373,16 @@ pub fn build_tab_webview(
         cfg.appearance.theme == ThemeMode::Light
     };
     let tab_bg = if is_light {
-        (247, 248, 250, 255)
+        (246, 247, 249, 255)
     } else {
-        (20, 20, 27, 255)
+        (24, 24, 27, 255)
     };
     #[cfg(target_os = "windows")]
     let browser_args = {
         let cfg = config.read().unwrap_or_else(|e| e.into_inner());
         startup_browser_args(&cfg)
     };
+    let ext_dir = ctx_pool.extensions_dir.clone();
     let ctx = ctx_pool.context_for_group(group_id, is_private);
 
     let cfg_proto = config.clone();
@@ -406,6 +416,7 @@ pub fn build_tab_webview(
         let low = initial_url.trim().to_ascii_lowercase();
         if low.starts_with("about:")
             || low.starts_with("rustplorer://about/")
+            || low.starts_with("rustplorer://ext/")
             || low.starts_with("file:")
         {
             policy
@@ -429,7 +440,7 @@ pub fn build_tab_webview(
         .with_initialization_script(&init_script)
         .with_custom_protocol("rustplorer".to_string(), move |_id, req| {
             let cfg_guard = cfg_proto.read().unwrap_or_else(|e| e.into_inner());
-            handle_rustplorer_protocol(req, &cfg_guard, "")
+            handle_rustplorer_protocol(req, &cfg_guard, "", Some(ext_dir.as_path()))
         })
         .with_ipc_handler(move |req| {
             let _ = proxy_ipc.send_event(AppEvent::ContentIpc {

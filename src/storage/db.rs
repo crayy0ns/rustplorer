@@ -115,6 +115,31 @@ impl Database {
                 notes TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS extensions (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                install_dir TEXT NOT NULL,
+                source_url TEXT NOT NULL DEFAULT '',
+                manifest_json TEXT NOT NULL,
+                popup_path TEXT,
+                options_path TEXT,
+                icon_path TEXT,
+                compat_status TEXT NOT NULL DEFAULT 'full',
+                compat_notes TEXT NOT NULL DEFAULT '',
+                installed_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS extension_storage (
+                ext_id TEXT NOT NULL,
+                key TEXT NOT NULL,
+                value_json TEXT NOT NULL,
+                PRIMARY KEY (ext_id, key),
+                FOREIGN KEY (ext_id) REFERENCES extensions(id) ON DELETE CASCADE
+            );
             ",
         )?;
 

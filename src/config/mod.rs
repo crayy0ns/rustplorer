@@ -74,32 +74,32 @@ impl Default for GeneralConfig {
                 SpeedDialItem {
                     title: "DuckDuckGo".to_string(),
                     url: "https://duckduckgo.com".to_string(),
-                    icon: "🦆".to_string(),
+                    icon: "".to_string(),
                 },
                 SpeedDialItem {
                     title: "GitHub".to_string(),
                     url: "https://github.com".to_string(),
-                    icon: "🐙".to_string(),
+                    icon: "".to_string(),
                 },
                 SpeedDialItem {
                     title: "Wikipedia".to_string(),
                     url: "https://en.wikipedia.org".to_string(),
-                    icon: "📚".to_string(),
+                    icon: "".to_string(),
                 },
                 SpeedDialItem {
                     title: "Rust Lang".to_string(),
                     url: "https://www.rust-lang.org".to_string(),
-                    icon: "🦀".to_string(),
+                    icon: "".to_string(),
                 },
                 SpeedDialItem {
                     title: "MDN Web Docs".to_string(),
                     url: "https://developer.mozilla.org".to_string(),
-                    icon: "📖".to_string(),
+                    icon: "".to_string(),
                 },
                 SpeedDialItem {
                     title: "Crates.io".to_string(),
                     url: "https://crates.io".to_string(),
-                    icon: "📦".to_string(),
+                    icon: "".to_string(),
                 },
             ],
         }
@@ -120,7 +120,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Dark,
-            accent_color: "#ff7139".to_string(), // Firefox Proton orange-coral accent
+            accent_color: "#4c8bf5".to_string(),
             tab_layout: TabLayout::Horizontal,
             show_bookmarks_bar: false,
             sidebar_width: 240,
