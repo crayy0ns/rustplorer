@@ -8,34 +8,58 @@
   <style>
     body { min-height: 100vh; background-size: cover; background-position: center; }
     .nt-wrap { max-width: 860px; margin: 0 auto; padding: 64px 24px; }
-    .nt-brand { text-align: center; margin-bottom: 28px; }
-    .nt-brand h1 { font-size: 32px; margin: 0 0 6px; letter-spacing: -0.02em; }
-    .nt-search { display: flex; gap: 8px; max-width: 620px; margin: 0 auto 42px; }
-    .nt-search input { flex: 1; height: 46px; font-size: 15px; border-radius: 12px; padding: 0 16px; min-width: 0; }
-    .nt-search .btn { height: 46px; padding: 0 22px; border-radius: 12px; font-size: 14px; }
-    .section-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
+    .nt-brand { text-align: center; margin-bottom: 28px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .nt-wordmark { display: inline-flex; align-items: center; gap: 10px; }
+    .nt-wordmark svg { width: 28px; height: 28px; color: var(--rp-accent); }
+    .nt-brand h1 { font-size: 28px; font-weight: 700; margin: 0; letter-spacing: -0.025em; }
+    .nt-brand p { margin: 0; font-size: 13px; }
+    .nt-search { position: relative; max-width: 600px; margin: 0 auto 42px; }
+    .nt-search input { width: 100%; height: 44px; font-size: 14.5px; border-radius: 10px; padding: 0 46px 0 16px; }
+    .nt-search-btn {
+      position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+      width: 32px; height: 32px; border-radius: 7px; border: none;
+      background: transparent; color: var(--text-muted); cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: background 0.12s cubic-bezier(0.2, 0, 0, 1), color 0.12s cubic-bezier(0.2, 0, 0, 1);
+    }
+    .nt-search-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .section-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
     .add-tile-form { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; align-items: center; }
     .add-tile-form .input { min-width: 120px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 14px; margin-bottom: 36px; }
-    .tile { background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 16px 12px; text-align: center; cursor: pointer; position: relative; text-decoration: none; color: inherit; transition: transform 0.12s ease, border-color 0.12s ease; }
-    .tile:hover, .tile:focus-visible { transform: translateY(-2px); border-color: var(--rp-accent); outline: none; }
-    .tile-icon { font-size: 26px; margin-bottom: 8px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; margin-bottom: 36px; }
+    .tile { background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 16px 12px; text-align: center; cursor: pointer; position: relative; text-decoration: none; color: inherit; transition: transform 0.12s cubic-bezier(0.2, 0, 0, 1), border-color 0.12s cubic-bezier(0.2, 0, 0, 1), background 0.12s cubic-bezier(0.2, 0, 0, 1); }
+    .tile:hover, .tile:focus-visible { transform: translateY(-1px); border-color: var(--rp-accent); background: var(--bg-hover); outline: none; }
+    .tile-monogram {
+      width: 38px; height: 38px; margin: 0 auto 10px; border-radius: 9px;
+      background: var(--bg-input); border: 1px solid var(--border-subtle);
+      color: var(--text-primary); font-size: 15px; font-weight: 700; letter-spacing: -0.02em;
+      display: flex; align-items: center; justify-content: center; text-transform: uppercase;
+    }
     .tile-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .tile-del { position: absolute; top: 6px; right: 6px; border: none; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px; display: none; border-radius: 4px; padding: 2px 5px; }
+    .tile-del { position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; border: none; background: transparent; color: var(--text-muted); cursor: pointer; display: none; align-items: center; justify-content: center; border-radius: 5px; padding: 0; }
     .tile-del:hover { color: var(--text-primary); background: var(--bg-hover); }
-    .tile:hover .tile-del, .tile:focus-within .tile-del { display: block; }
+    .tile:hover .tile-del, .tile:focus-within .tile-del { display: inline-flex; }
   </style>
 </head>
 <body>
   <div class="nt-wrap">
     <div class="nt-brand">
-      <h1>🦀 Rustplorer</h1>
+      <div class="nt-wordmark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"/>
+          <polyline points="12 22 12 12 21 7"/>
+          <line x1="12" y1="12" x2="3" y2="7"/>
+        </svg>
+        <h1>Rustplorer</h1>
+      </div>
       <p class="muted">Fast, private, keyboard-first browsing</p>
     </div>
 
     <form id="search-form" class="nt-search">
       <input id="search-box" class="input" type="text" placeholder="Search the web or enter URL (@yt, @gh, @w)..." autofocus />
-      <button class="btn primary" type="submit">Go</button>
+      <button class="nt-search-btn" type="submit" title="Search" aria-label="Search">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      </button>
     </form>
 
     <div class="section-title">
@@ -45,7 +69,7 @@
     <form id="add-tile-form" class="card add-tile-form hidden">
       <input id="tile-name" class="input" type="text" placeholder="Shortcut name" style="flex:1;" />
       <input id="tile-url" class="input" type="text" placeholder="https://example.com" style="flex:2;" />
-      <input id="tile-icon" class="input" type="text" placeholder="Emoji (🌐)" style="width:90px;" />
+      <input id="tile-icon" class="input" type="text" placeholder="Monogram (optional)" maxlength="3" style="width:130px;" />
       <button class="btn sm primary" type="submit">Add</button>
       <button id="btn-cancel-tile" class="btn sm" type="button">Cancel</button>
     </form>
@@ -113,7 +137,7 @@
       let url = $("tile-url").value.trim();
       if (!url) { $("tile-url").focus(); return; }
       if (!/^[a-z]+:/i.test(url)) url = "https://" + url;
-      const icon = $("tile-icon").value.trim() || "🌐";
+      const icon = $("tile-icon").value.trim();
       send({ cmd: "add_speed_dial", title: title || url, url, icon });
       closeTileForm();
     });
@@ -138,29 +162,55 @@
           document.documentElement.style.setProperty("--rp-accent", msg.config.appearance.accent_color);
         }
         applyWallpaper(msg.config);
+        const domainMonogram = (s) => {
+          const raw = (s.icon || "").trim();
+          if (raw && /^[a-z0-9]{1,3}$/i.test(raw)) return raw.toUpperCase();
+          try {
+            const host = new URL(s.url).hostname.replace(/^www\./i, "");
+            if (host) return host.charAt(0).toUpperCase();
+          } catch {}
+          return ((s.title || s.url || "R").trim().charAt(0) || "R").toUpperCase();
+        };
+
         const grid = $("speed-dial");
-        grid.innerHTML = "";
+        grid.textContent = "";
         (msg.config.general.pinned_shortcuts || []).forEach((s) => {
           const card = document.createElement("div");
           card.className = "tile";
           card.tabIndex = 0;
           card.setAttribute("role", "link");
-          card.innerHTML = `<button class="tile-del" title="Remove" aria-label="Remove shortcut">✕</button><div class="tile-icon"></div><div class="tile-title"></div>`;
-          card.querySelector(".tile-icon").textContent = s.icon || "🌐";
-          card.querySelector(".tile-title").textContent = s.title;
+
+          const delBtn = document.createElement("button");
+          delBtn.className = "tile-del";
+          delBtn.title = "Remove";
+          delBtn.setAttribute("aria-label", "Remove shortcut");
+          delBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+
+          const monoEl = document.createElement("div");
+          monoEl.className = "tile-monogram";
+          monoEl.textContent = domainMonogram(s);
+
+          const titleEl = document.createElement("div");
+          titleEl.className = "tile-title";
+          titleEl.textContent = s.title;
+
+          card.appendChild(delBtn);
+          card.appendChild(monoEl);
+          card.appendChild(titleEl);
+
           card.addEventListener("mousedown", (e) => {
-            if (e.button === 1 && !e.target.classList.contains("tile-del")) {
+            if (e.button === 1 && !e.target.closest(".tile-del")) {
               e.preventDefault();
             }
           });
           card.addEventListener("auxclick", (e) => {
-            if (e.button === 1 && !e.target.classList.contains("tile-del")) {
+            if (e.button === 1 && !e.target.closest(".tile-del")) {
               e.preventDefault();
               send({ cmd: "open_link_in_tab", url: s.url, active: false });
             }
           });
           card.addEventListener("click", (e) => {
-            if (e.target.classList.contains("tile-del")) {
+            if (e.target.closest(".tile-del")) {
               e.stopPropagation();
               send({ cmd: "remove_speed_dial", url: s.url });
             } else {
@@ -177,16 +227,31 @@
         });
 
         const recent = $("recent-list");
-        recent.innerHTML = "";
+        recent.textContent = "";
         if (!msg.recent || msg.recent.length === 0) {
-          recent.innerHTML = `<div class="muted">No recent history yet.</div>`;
+          const empty = document.createElement("div");
+          empty.className = "muted";
+          empty.textContent = "No recent history yet.";
+          recent.appendChild(empty);
         } else {
           msg.recent.forEach((r) => {
             const row = document.createElement("div");
             row.className = "list-row";
-            row.innerHTML = `<div class="list-main"><div class="list-title"></div><div class="list-sub"></div></div><button class="btn sm">Open</button>`;
-            row.querySelector(".list-title").textContent = r.title || r.url;
-            row.querySelector(".list-sub").textContent = r.url;
+            const main = document.createElement("div");
+            main.className = "list-main";
+            const t = document.createElement("div");
+            t.className = "list-title";
+            t.textContent = r.title || r.url;
+            const sub = document.createElement("div");
+            sub.className = "list-sub";
+            sub.textContent = r.url;
+            main.appendChild(t);
+            main.appendChild(sub);
+            const openBtn = document.createElement("button");
+            openBtn.className = "btn sm";
+            openBtn.textContent = "Open";
+            row.appendChild(main);
+            row.appendChild(openBtn);
             const openRecentBg = (e) => {
               if (e.button === 1) {
                 e.preventDefault();
@@ -195,7 +260,7 @@
             };
             row.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
             row.addEventListener("auxclick", openRecentBg);
-            row.querySelector("button").addEventListener("click", () => send({ cmd: "navigate", url: r.url }));
+            openBtn.addEventListener("click", () => send({ cmd: "navigate", url: r.url }));
             recent.appendChild(row);
           });
         }

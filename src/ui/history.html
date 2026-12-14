@@ -9,7 +9,7 @@
 <body>
   <div class="page-shell">
     <div class="page-header">
-      <h1>🕒 Browsing History</h1>
+      <h1 style="display:inline-flex;align-items:center;gap:10px;"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>Browsing History</h1>
       <div class="actions-row">
         <input id="search" class="input" type="text" placeholder="Search history..." style="width:260px" />
         <button id="btn-clear-all" class="btn danger">Clear All History</button>
@@ -92,7 +92,7 @@
             </div>
             <div class="actions-row">
               ${host ? `<button class="btn sm btn-del-domain" title="Forget this domain">Forget Site</button>` : ""}
-              <button class="btn sm btn-del" title="Remove entry" aria-label="Remove entry">✕</button>
+              <button class="btn sm btn-del" title="Remove entry" aria-label="Remove entry"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
             </div>
           `;
           const a = row.querySelector("a");

@@ -429,7 +429,7 @@
         cfg = c;
         if (c.appearance) {
           applyThemeMode(c.appearance.theme);
-          document.documentElement.style.setProperty("--rp-accent", c.appearance.accent_color || "#ff7139");
+          document.documentElement.style.setProperty("--rp-accent", c.appearance.accent_color || "#4c8bf5");
         }
         const p = c.privacy || {};
         $("dns-mode").value = p.dns_mode || "system";
@@ -556,7 +556,7 @@
         send({ cmd: "save_config", config: cfg });
         setTimeout(() => {
           send({ cmd: "get_privacy_report" });
-          $("toggles-saved-badge").textContent = "Saved ✓";
+          $("toggles-saved-badge").textContent = "Saved";
           setTimeout(() => { $("toggles-saved-badge").textContent = ""; }, 1600);
         }, 120);
       }
@@ -589,7 +589,7 @@
         cfg.privacy.dns_custom_url = customUrl;
 
         const btn = $("btn-save-dns");
-        btn.textContent = "Saved ✓";
+        btn.textContent = "Saved";
         send({ cmd: "save_config", config: cfg });
         setTimeout(() => {
           send({ cmd: "get_privacy_report" });
