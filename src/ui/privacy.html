@@ -1,5 +1,792 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8" /><title>Privacy Check</title></head>
-<body>Loading...</body>
+<head>
+  <meta charset="UTF-8" />
+  <title>Privacy Check &amp; DNS — Rustplorer</title>
+  <link rel="stylesheet" href="about_pages.css" />
+  <link rel="stylesheet" href="theme.css" />
+  <style>
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .grid-2 > .card {
+      margin-bottom: 0;
+    }
+    .hero-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    .score-wrap {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .score-ring {
+      position: relative;
+      width: 112px;
+      height: 112px;
+      flex-shrink: 0;
+    }
+    .score-ring svg {
+      width: 112px;
+      height: 112px;
+      transform: rotate(-90deg);
+    }
+    .score-ring .ring-bg {
+      fill: none;
+      stroke: var(--border-subtle);
+      stroke-width: 9;
+    }
+    .score-ring .ring-fg {
+      fill: none;
+      stroke: var(--rp-accent);
+      stroke-width: 9;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.45s cubic-bezier(0.16, 1, 0.3, 1), stroke 0.25s ease;
+    }
+    .score-center {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      line-height: 1.1;
+    }
+    .score-num {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .score-grade {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--rp-accent);
+      margin-top: 2px;
+    }
+    .hero-meta h2 {
+      margin: 0 0 6px;
+      font-size: 19px;
+      font-weight: 700;
+    }
+    .hero-stats {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .stat-pill {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 6px 11px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .stat-pill strong {
+      color: var(--text-primary);
+      margin-left: 4px;
+    }
+    .restart-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      color: var(--text-primary);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      font-size: 13px;
+    }
+    .restart-banner strong {
+      color: #f59e0b;
+    }
+    .card h3 {
+      margin: 0 0 12px;
+      font-size: 15.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 9px 0;
+      border-bottom: 1px solid var(--border-subtle);
+      flex-wrap: wrap;
+    }
+    .setting-row:last-child {
+      border-bottom: none;
+    }
+    .setting-label {
+      flex: 1;
+      min-width: 190px;
+    }
+    .setting-label strong {
+      display: block;
+      font-size: 13.5px;
+    }
+    .setting-label span {
+      display: block;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    input[type="checkbox"] {
+      accent-color: var(--rp-accent);
+      width: 17px;
+      height: 17px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .doh-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 99px;
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      flex-shrink: 0;
+    }
+    .status-pass, .status-ok, .status-active, .status-protected {
+      background: rgba(34, 197, 94, 0.16);
+      color: #22c55e;
+      border: 1px solid rgba(34, 197, 94, 0.35);
+    }
+    .status-warn, .status-partial, .status-restart {
+      background: rgba(245, 158, 11, 0.16);
+      color: #f59e0b;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+    .status-fail, .status-off, .status-disabled, .status-leak {
+      background: rgba(239, 68, 68, 0.16);
+      color: #ef4444;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+    }
+    .status-info {
+      background: rgba(59, 130, 246, 0.16);
+      color: #60a5fa;
+      border: 1px solid rgba(59, 130, 246, 0.35);
+    }
+    .probe-box {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+    .probe-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .probe-detail {
+      color: var(--text-muted);
+      font-size: 12px;
+      word-break: break-word;
+    }
+    .error-text {
+      color: #ef4444;
+      font-size: 12px;
+      margin-top: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    <div class="page-header">
+      <h1>Privacy Check &amp; DNS</h1>
+      <div class="actions-row">
+        <button id="btn-open-settings" class="btn">Open Settings</button>
+        <button id="btn-run-check" class="btn primary">Run Live Privacy &amp; DNS Check</button>
+      </div>
+    </div>
+
+    <div id="restart-banner" class="restart-banner hidden" role="status">
+      <div>
+        <strong>Restart Required:</strong>
+        <span>Engine-level privacy or DNS settings have changed and will take effect after restarting Rustplorer.</span>
+      </div>
+    </div>
+
+    <div class="card hero-card">
+      <div class="score-wrap">
+        <div class="score-ring" aria-label="Privacy Score">
+          <svg viewBox="0 0 112 112" aria-hidden="true">
+            <circle class="ring-bg" cx="56" cy="56" r="46"></circle>
+            <circle id="score-arc" class="ring-fg" cx="56" cy="56" r="46" stroke-dasharray="289.03" stroke-dashoffset="289.03"></circle>
+          </svg>
+          <div class="score-center">
+            <span id="score-num" class="score-num">--</span>
+            <span id="score-grade" class="score-grade">--</span>
+          </div>
+        </div>
+        <div class="hero-meta">
+          <h2 id="engine-status-title">Checking Privacy Engine…</h2>
+          <div id="engine-status-sub" class="muted">Reading active DNS, WebRTC, and blocker configuration</div>
+          <div class="hero-stats">
+            <div class="stat-pill">Active DNS:<strong id="stat-dns">--</strong></div>
+            <div class="stat-pill">Adblock Rules:<strong id="stat-rules">--</strong></div>
+            <div class="stat-pill">Blocked This Session:<strong id="stat-blocked">--</strong></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>
+          <span>DNS Forwarding (DoH)</span>
+          <span id="doh-active-badge" class="status-badge status-info">System</span>
+        </h3>
+        <div class="setting-row">
+          <div class="setting-label">
+            <strong>DNS Resolution Mode</strong>
+            <span>Encrypt DNS queries with DNS-over-HTTPS or use OS resolver</span>
+          </div>
+          <select id="dns-mode" class="input">
+            <option value="system">System DNS</option>
+            <option value="doh">DNS-over-HTTPS (DoH)</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
+            <strong>DoH Provider</strong>
+            <span>Trusted encrypted DNS resolver</span>
+          </div>
+          <select id="dns-provider" class="input">
+            <option value="cloudflare">Cloudflare (1.1.1.1)</option>
+            <option value="quad9">Quad9 (9.9.9.9)</option>
+            <option value="google">Google (8.8.8.8)</option>
+            <option value="adguard">AdGuard DNS</option>
+            <option value="mullvad">Mullvad DoH</option>
+            <option value="custom">Custom HTTPS Endpoint</option>
+          </select>
+        </div>
+        <div id="custom-url-row" class="setting-row hidden">
+          <div class="setting-label">
+            <strong>Custom DoH HTTPS URL</strong>
+            <span>Must use https:// (no loopback or private IPs)</span>
+          </div>
+          <input id="dns-custom-url" class="input" type="url" style="width:240px" placeholder="https://dns.example/dns-query" />
+        </div>
+        <div id="dns-error" class="error-text hidden"></div>
+        <div class="doh-actions">
+          <button id="btn-save-dns" class="btn primary">Save DNS Settings</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>
+          <span>Protection Toggles</span>
+          <span id="toggles-saved-badge" class="muted" style="font-size:12px;font-weight:500;"></span>
+        </h3>
+        <div class="setting-row">
+          <div class="setting-label"><strong>Ad &amp; Tracker Blocker</strong><span>Block known ad &amp; tracking domains</span></div>
+          <input id="tog-adblock" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><strong>HTTPS-Only Mode</strong><span>Upgrade HTTP connections and warn on fallback</span></div>
+          <input id="tog-https" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><strong>WebRTC IP Leak Guard</strong><span>Strip private LAN/mDNS host ICE candidates</span></div>
+          <input id="tog-webrtc" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><strong>Anti-Fingerprinting</strong><span>Canvas noise, WebGL mask &amp; hardware clamping</span></div>
+          <input id="tog-fp" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><strong>GPC / Do Not Track</strong><span>Send Sec-GPC &amp; DNT headers + navigator flags</span></div>
+          <input id="tog-gpc" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><strong>Block 3rd-Party Cookies</strong><span>Isolate cross-site cookies (restart required)</span></div>
+          <input id="tog-cookies" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><strong>Clear History on Exit</strong><span>Sanitize browsing history when closing</span></div>
+          <input id="tog-clear-exit" type="checkbox" />
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3><span>Engine &amp; DNS Check Results</span></h3>
+        <div id="dns-probe-box" class="probe-box hidden"></div>
+        <div id="engine-checks-list"></div>
+      </div>
+
+      <div class="card">
+        <h3><span>In-Page Live Self-Test</span></h3>
+        <div id="selftest-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const send = (p) => window.ipc && window.ipc.postMessage(JSON.stringify(p));
+      const $ = (id) => document.getElementById(id);
+      const CIRCUMFERENCE = 2 * Math.PI * 46;
+
+      let cfg = null;
+      let lastReport = null;
+      let checkRunning = false;
+
+      function applyThemeMode(mode) {
+        const m = (mode || getComputedStyle(document.documentElement).getPropertyValue("--rp-theme-mode") || "dark").trim().replace(/['"]/g, "");
+        document.documentElement.classList.remove("theme-light", "theme-system");
+        document.body.classList.remove("theme-light", "theme-system");
+        if (m === "light") {
+          document.documentElement.classList.add("theme-light");
+          document.body.classList.add("theme-light");
+        } else if (m === "system") {
+          document.documentElement.classList.add("theme-system");
+          document.body.classList.add("theme-system");
+        }
+      }
+      applyThemeMode();
+
+      function clearNode(node) {
+        while (node.firstChild) {
+          node.removeChild(node.firstChild);
+        }
+      }
+
+      function statusClass(status) {
+        const s = String(status || "").toLowerCase();
+        if (s === "pass" || s === "ok" || s === "active" || s === "protected" || s === "enabled") return "status-pass";
+        if (s === "warn" || s === "warning" || s === "partial" || s === "restart_required") return "status-warn";
+        if (s === "fail" || s === "error" || s === "off" || s === "disabled" || s === "leak") return "status-fail";
+        return "status-info";
+      }
+
+      function buildCheckRow(title, detail, badgeText, badgeState) {
+        const row = document.createElement("div");
+        row.className = "list-row";
+
+        const main = document.createElement("div");
+        main.className = "list-main";
+
+        const t = document.createElement("div");
+        t.className = "list-title";
+        t.textContent = title;
+
+        const d = document.createElement("div");
+        d.className = "list-sub";
+        d.textContent = detail;
+
+        main.appendChild(t);
+        main.appendChild(d);
+
+        const badge = document.createElement("span");
+        badge.className = "status-badge " + statusClass(badgeState);
+        badge.textContent = badgeText;
+
+        row.appendChild(main);
+        row.appendChild(badge);
+        return row;
+      }
+
+      function syncDnsVisibility() {
+        const isDoh = $("dns-mode").value === "doh";
+        $("dns-provider").disabled = !isDoh;
+        const isCustom = isDoh && $("dns-provider").value === "custom";
+        $("custom-url-row").classList.toggle("hidden", !isCustom);
+      }
+
+      function populateConfig(c) {
+        cfg = c;
+        if (c.appearance) {
+          applyThemeMode(c.appearance.theme);
+          document.documentElement.style.setProperty("--rp-accent", c.appearance.accent_color || "#ff7139");
+        }
+        const p = c.privacy || {};
+        $("dns-mode").value = p.dns_mode || "system";
+        $("dns-provider").value = p.dns_provider || "cloudflare";
+        $("dns-custom-url").value = p.dns_custom_url || "";
+        syncDnsVisibility();
+
+        $("tog-adblock").checked = p.adblock_enabled !== false;
+        $("tog-https").checked = p.https_only === true;
+        $("tog-webrtc").checked = p.block_webrtc_ip_leak !== false;
+        $("tog-fp").checked = p.fingerprint_protection !== false;
+        $("tog-gpc").checked = p.do_not_track === true;
+        $("tog-cookies").checked = p.block_third_party_cookies === true;
+        $("tog-clear-exit").checked = p.clear_on_exit === true;
+      }
+
+      function renderReport(report) {
+        lastReport = report;
+        const score = Math.max(0, Math.min(100, Number(report.score || 0)));
+        const grade = String(report.grade || "--");
+        const offset = CIRCUMFERENCE * (1 - score / 100);
+        const arc = $("score-arc");
+        arc.style.strokeDashoffset = String(offset.toFixed(2));
+        if (score >= 80) {
+          arc.style.stroke = "#22c55e";
+        } else if (score >= 55) {
+          arc.style.stroke = "#f59e0b";
+        } else {
+          arc.style.stroke = "#ef4444";
+        }
+        $("score-num").textContent = String(score);
+        $("score-grade").textContent = "Grade " + grade;
+
+        $("restart-banner").classList.toggle("hidden", !report.restart_required);
+
+        const dnsMode = report.active_dns_mode || "system";
+        const dnsEndpoint = report.active_dns_endpoint;
+        $("stat-dns").textContent = dnsMode === "doh" && dnsEndpoint ? "DoH (" + dnsEndpoint + ")" : "System";
+        $("stat-rules").textContent = String(report.adblock_rules ?? 0);
+        $("stat-blocked").textContent = String(report.blocked_session_total ?? 0);
+
+        const dohBadge = $("doh-active-badge");
+        dohBadge.textContent = dnsMode === "doh" ? "DoH Active" : "System";
+        dohBadge.className = "status-badge " + (dnsMode === "doh" ? "status-pass" : "status-info");
+
+        $("engine-status-title").textContent =
+          score >= 80 ? "Strong Privacy Posture" : score >= 55 ? "Moderate Privacy Posture" : "Privacy Hardening Recommended";
+        $("engine-status-sub").textContent =
+          dnsMode === "doh"
+            ? "Encrypted DNS-over-HTTPS is active in the browser engine."
+            : "Using OS system DNS resolver. Enable DoH for encrypted DNS queries.";
+
+        const probeBox = $("dns-probe-box");
+        clearNode(probeBox);
+        if (report.dns_probe) {
+          const dp = report.dns_probe;
+          probeBox.classList.remove("hidden");
+
+          const hdr = document.createElement("div");
+          hdr.className = "probe-header";
+
+          const title = document.createElement("strong");
+          title.textContent = "Live DoH Probe (" + (dp.mode || "doh") + ")";
+
+          const badge = document.createElement("span");
+          badge.className = "status-badge " + (dp.ok ? "status-pass" : "status-fail");
+          badge.textContent = dp.ok ? ("OK • " + (dp.latency_ms ?? 0) + " ms") : "Failed";
+
+          hdr.appendChild(title);
+          hdr.appendChild(badge);
+
+          const ep = document.createElement("div");
+          ep.className = "probe-detail";
+          ep.textContent = "Endpoint: " + (dp.endpoint || "System") + " | Answers: " + String(dp.answer_count ?? 0);
+
+          const det = document.createElement("div");
+          det.className = "probe-detail";
+          det.textContent = dp.detail || "";
+
+          probeBox.appendChild(hdr);
+          probeBox.appendChild(ep);
+          probeBox.appendChild(det);
+        } else {
+          probeBox.classList.add("hidden");
+        }
+
+        const list = $("engine-checks-list");
+        clearNode(list);
+        const checks = Array.isArray(report.checks) ? report.checks : [];
+        if (checks.length === 0) {
+          list.appendChild(buildCheckRow("No engine checks reported yet", "Click Run Live Privacy & DNS Check above.", "Pending", "info"));
+        } else {
+          checks.forEach((item) => {
+            list.appendChild(
+              buildCheckRow(
+                item.label || item.id || "Check",
+                item.detail || "",
+                item.status || "info",
+                item.status || "info"
+              )
+            );
+          });
+        }
+
+        if (report.config) {
+          if (!cfg) cfg = { privacy: report.config };
+          else cfg.privacy = report.config;
+          populateConfig(cfg);
+        }
+      }
+
+      function savePrivacyToggles() {
+        if (!cfg) return;
+        cfg.privacy = cfg.privacy || {};
+        cfg.privacy.adblock_enabled = $("tog-adblock").checked;
+        cfg.privacy.https_only = $("tog-https").checked;
+        cfg.privacy.block_webrtc_ip_leak = $("tog-webrtc").checked;
+        cfg.privacy.fingerprint_protection = $("tog-fp").checked;
+        cfg.privacy.do_not_track = $("tog-gpc").checked;
+        cfg.privacy.block_third_party_cookies = $("tog-cookies").checked;
+        cfg.privacy.clear_on_exit = $("tog-clear-exit").checked;
+
+        $("toggles-saved-badge").textContent = "Saving…";
+        send({ cmd: "save_config", config: cfg });
+        setTimeout(() => {
+          send({ cmd: "get_privacy_report" });
+          $("toggles-saved-badge").textContent = "Saved ✓";
+          setTimeout(() => { $("toggles-saved-badge").textContent = ""; }, 1600);
+        }, 120);
+      }
+
+      function saveDnsSettings() {
+        if (!cfg) return;
+        const mode = $("dns-mode").value;
+        const provider = $("dns-provider").value;
+        const customUrl = $("dns-custom-url").value.trim();
+        const errEl = $("dns-error");
+        errEl.classList.add("hidden");
+        errEl.textContent = "";
+
+        if (mode === "doh" && provider === "custom") {
+          try {
+            const parsed = new URL(customUrl);
+            if (parsed.protocol !== "https:") {
+              throw new Error("Custom DoH URL must start with https://");
+            }
+          } catch (err) {
+            errEl.textContent = err && err.message ? err.message : "Enter a valid https:// DoH URL.";
+            errEl.classList.remove("hidden");
+            return;
+          }
+        }
+
+        cfg.privacy = cfg.privacy || {};
+        cfg.privacy.dns_mode = mode;
+        cfg.privacy.dns_provider = provider;
+        cfg.privacy.dns_custom_url = customUrl;
+
+        const btn = $("btn-save-dns");
+        btn.textContent = "Saved ✓";
+        send({ cmd: "save_config", config: cfg });
+        setTimeout(() => {
+          send({ cmd: "get_privacy_report" });
+          btn.textContent = "Save DNS Settings";
+        }, 1400);
+      }
+
+      function isPrivateOrMdnsCandidate(candStr) {
+        if (!candStr || typeof candStr !== "string") return false;
+        const s = candStr.toLowerCase();
+        if (!s.includes("typ host")) return false;
+        return (
+          /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/.test(s) ||
+          /\b192\.168\.\d{1,3}\.\d{1,3}\b/.test(s) ||
+          /\b172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}\b/.test(s) ||
+          /\b169\.254\.\d{1,3}\.\d{1,3}\b/.test(s) ||
+          /\bfe80:[0-9a-f:]*\b/i.test(s) ||
+          /[a-z0-9-]+\.local\b/i.test(s)
+        );
+      }
+
+      async function testWebRtcSelf() {
+        const PC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+        if (!PC) {
+          return {
+            title: "WebRTC ICE Leak Self-Test",
+            detail: "RTCPeerConnection is unavailable in this context.",
+            badge: "Pass",
+            state: "pass"
+          };
+        }
+        return await new Promise((resolve) => {
+          let settled = false;
+          let leaked = [];
+          let total = 0;
+          let pc = null;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            try { if (pc) pc.close(); } catch (_) {}
+            if (leaked.length > 0) {
+              resolve({
+                title: "WebRTC ICE Leak Self-Test",
+                detail: "Detected " + leaked.length + " local/mDNS host candidate(s) in " + total + " candidate(s).",
+                badge: "Leak",
+                state: "fail"
+              });
+            } else {
+              resolve({
+                title: "WebRTC ICE Leak Self-Test",
+                detail: "0 private LAN/mDNS host candidates exposed (" + total + " candidate(s) observed).",
+                badge: "Protected",
+                state: "pass"
+              });
+            }
+          };
+          try {
+            pc = new PC({ iceServers: [] });
+            pc.createDataChannel("rp-self-test");
+            pc.onicecandidate = (ev) => {
+              if (!ev || !ev.candidate) {
+                finish();
+                return;
+              }
+              total += 1;
+              const c = ev.candidate.candidate || "";
+              if (isPrivateOrMdnsCandidate(c)) {
+                leaked.push(c);
+              }
+            };
+            pc.createOffer()
+              .then((offer) => pc.setLocalDescription(offer))
+              .catch(() => finish());
+            setTimeout(finish, 900);
+          } catch (_) {
+            finish();
+          }
+        });
+      }
+
+      function testNavigatorSelf() {
+        const gpc = navigator.globalPrivacyControl === true;
+        const dnt = navigator.doNotTrack === "1";
+        const gpcDntDetail = "globalPrivacyControl=" + String(navigator.globalPrivacyControl) + ", doNotTrack=" + String(navigator.doNotTrack);
+        const gpcRow = {
+          title: "Navigator GPC & DNT Signals",
+          detail: gpcDntDetail,
+          badge: gpc && dnt ? "Active" : "Off",
+          state: gpc && dnt ? "pass" : "warn"
+        };
+
+        let webglInfo = "WebGL unavailable";
+        let webglMasked = false;
+        try {
+          const canvas = document.createElement("canvas");
+          const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+          if (gl) {
+            const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+            if (dbg) {
+              const v = String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || "");
+              const r = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "");
+              webglInfo = "Vendor=" + v + ", Renderer=" + r;
+              webglMasked = v.includes("Generic") || r.includes("Generic") || v === "Google Inc.";
+            } else {
+              webglInfo = "WEBGL_debug_renderer_info not exposed";
+              webglMasked = true;
+            }
+          }
+        } catch (_) {}
+
+        const hc = navigator.hardwareConcurrency;
+        const dm = navigator.deviceMemory;
+        const clamped = (typeof hc !== "number" || hc <= 4) && (typeof dm !== "number" || dm <= 4);
+
+        const fpRow = {
+          title: "Anti-Fingerprinting (Canvas / WebGL / Hardware)",
+          detail: "hardwareConcurrency=" + String(hc) + ", deviceMemory=" + String(dm ?? "n/a") + " | " + webglInfo,
+          badge: window.__RP_FP_PROTECT ? (clamped ? "Protected" : "Active") : "Off",
+          state: window.__RP_FP_PROTECT ? "pass" : "warn"
+        };
+
+        return [gpcRow, fpRow];
+      }
+
+      async function runInPageSelfTests() {
+        const list = $("selftest-list");
+        clearNode(list);
+        list.appendChild(buildCheckRow("Running in-page probes…", "Testing WebRTC ICE, Navigator GPC/DNT, and WebGL/Canvas.", "Running", "info"));
+
+        const [webrtcRes, navRows] = await Promise.all([
+          testWebRtcSelf(),
+          Promise.resolve(testNavigatorSelf())
+        ]);
+
+        clearNode(list);
+        [webrtcRes, ...navRows].forEach((r) => {
+          list.appendChild(buildCheckRow(r.title, r.detail, r.badge, r.state));
+        });
+      }
+
+      function triggerFullCheck() {
+        if (checkRunning) return;
+        checkRunning = true;
+        const btn = $("btn-run-check");
+        btn.textContent = "Checking…";
+        btn.disabled = true;
+
+        send({ cmd: "run_privacy_check" });
+        runInPageSelfTests().finally(() => {
+          setTimeout(() => {
+            checkRunning = false;
+            btn.textContent = "Run Live Privacy & DNS Check";
+            btn.disabled = false;
+          }, 500);
+        });
+      }
+
+      $("dns-mode").addEventListener("change", syncDnsVisibility);
+      $("dns-provider").addEventListener("change", syncDnsVisibility);
+      $("btn-save-dns").addEventListener("click", saveDnsSettings);
+      $("btn-run-check").addEventListener("click", triggerFullCheck);
+      $("btn-open-settings").addEventListener("click", () => {
+        send({ cmd: "new_tab", url: "about:settings", group_id: null, active: true });
+      });
+
+      [
+        "tog-adblock",
+        "tog-https",
+        "tog-webrtc",
+        "tog-fp",
+        "tog-gpc",
+        "tog-cookies",
+        "tog-clear-exit"
+      ].forEach((id) => {
+        $(id).addEventListener("change", savePrivacyToggles);
+      });
+
+      window.__rpReceive = (msg) => {
+        if (!msg) return;
+        if (msg.event === "config_data" && msg.config) {
+          populateConfig(msg.config);
+        } else if (msg.event === "privacy_report" && msg.report) {
+          renderReport(msg.report);
+        }
+      };
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          send({ cmd: "get_config" });
+          send({ cmd: "get_privacy_report" });
+        }
+      });
+
+      send({ cmd: "get_config" });
+      send({ cmd: "get_privacy_report" });
+      runInPageSelfTests();
+    })();
+  </script>
+</body>
 </html>

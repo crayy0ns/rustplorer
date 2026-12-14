@@ -17,6 +17,206 @@
     }
   };
 
+  // 0. Privacy & Anti-Fingerprinting Content Hooks
+  if (window.__RP_GPC_DNT) {
+    try {
+      Object.defineProperty(navigator, "globalPrivacyControl", {
+        get: () => true,
+        configurable: true,
+      });
+    } catch (_) {}
+    try {
+      Object.defineProperty(navigator, "doNotTrack", {
+        get: () => "1",
+        configurable: true,
+      });
+    } catch (_) {}
+  }
+
+  if (window.__RP_WEBRTC_GUARD) {
+    const isPrivateHostCandidate = (cand) => {
+      if (!cand || typeof cand !== "string") return false;
+      const s = cand.toLowerCase();
+      if (!s.includes("typ host")) return false;
+      return (
+        /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/.test(s) ||
+        /\b192\.168\.\d{1,3}\.\d{1,3}\b/.test(s) ||
+        /\b172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}\b/.test(s) ||
+        /\b169\.254\.\d{1,3}\.\d{1,3}\b/.test(s) ||
+        /\bfe80:[0-9a-f:]*\b/i.test(s) ||
+        /[a-z0-9-]+\.local\b/i.test(s)
+      );
+    };
+
+    const filterSdpCandidates = (sdp) => {
+      if (!sdp || typeof sdp !== "string") return sdp;
+      return sdp
+        .split(/\r?\n/)
+        .filter((line) => !(line.startsWith("a=candidate:") && isPrivateHostCandidate(line)))
+        .join("\r\n");
+    };
+
+    const wrapRtc = (ctorName) => {
+      const OrigPC = window[ctorName];
+      if (typeof OrigPC !== "function") return;
+      try {
+        const proto = OrigPC.prototype;
+        const origAddEventListener = proto.addEventListener;
+        const origOnIceDesc = Object.getOwnPropertyDescriptor(proto, "onicecandidate");
+        const origLocalDesc = Object.getOwnPropertyDescriptor(proto, "localDescription");
+
+        proto.addEventListener = function (type, listener, options) {
+          if (type === "icecandidate" && typeof listener === "function") {
+            const wrapped = function (ev) {
+              if (ev && ev.candidate && isPrivateHostCandidate(ev.candidate.candidate)) {
+                return;
+              }
+              return listener.call(this, ev);
+            };
+            return origAddEventListener.call(this, type, wrapped, options);
+          }
+          return origAddEventListener.call(this, type, listener, options);
+        };
+
+        if (origOnIceDesc && origOnIceDesc.set) {
+          Object.defineProperty(proto, "onicecandidate", {
+            configurable: true,
+            get: origOnIceDesc.get,
+            set(fn) {
+              if (typeof fn !== "function") {
+                return origOnIceDesc.set.call(this, fn);
+              }
+              return origOnIceDesc.set.call(this, function (ev) {
+                if (ev && ev.candidate && isPrivateHostCandidate(ev.candidate.candidate)) {
+                  return;
+                }
+                return fn.call(this, ev);
+              });
+            },
+          });
+        }
+
+        if (origLocalDesc && origLocalDesc.get) {
+          Object.defineProperty(proto, "localDescription", {
+            configurable: true,
+            get() {
+              const desc = origLocalDesc.get.call(this);
+              if (!desc || !desc.sdp) return desc;
+              const filtered = filterSdpCandidates(desc.sdp);
+              if (filtered === desc.sdp) return desc;
+              try {
+                return new RTCSessionDescription({ type: desc.type, sdp: filtered });
+              } catch (_) {
+                return { type: desc.type, sdp: filtered };
+              }
+            },
+          });
+        }
+      } catch (_) {}
+    };
+
+    wrapRtc("RTCPeerConnection");
+    wrapRtc("webkitRTCPeerConnection");
+  }
+
+  if (window.__RP_FP_PROTECT) {
+    const seed = (Number(window.__RP_SESSION_SEED) >>> 0) || 0x9e3779b9;
+
+    const applyCanvasNoise = (imgData) => {
+      const data = imgData && imgData.data;
+      if (!data || data.length === 0) return;
+      const step = Math.max(4, Math.floor(data.length / 64) & ~3);
+      for (let i = 0; i < data.length; i += step) {
+        if (data[i + 3] === 0) continue;
+        const h = ((seed ^ Math.imul(i + 1, 2654435761)) >>> 0);
+        const ch = h & 3;
+        if (ch < 3) {
+          const delta = (h & 4) ? 1 : -1;
+          const v = data[i + ch] + delta;
+          data[i + ch] = v < 0 ? 0 : v > 255 ? 255 : v;
+        }
+      }
+    };
+
+    try {
+      const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+      CanvasRenderingContext2D.prototype.getImageData = function (sx, sy, sw, sh) {
+        const img = origGetImageData.apply(this, arguments);
+        if (
+          this.canvas &&
+          this.canvas.width > 0 &&
+          this.canvas.height > 0 &&
+          this.canvas.width <= 512 &&
+          this.canvas.height <= 512
+        ) {
+          applyCanvasNoise(img);
+        }
+        return img;
+      };
+    } catch (_) {}
+
+    try {
+      const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+      HTMLCanvasElement.prototype.toDataURL = function () {
+        if (this.width > 0 && this.height > 0 && this.width <= 512 && this.height <= 512) {
+          try {
+            const tmp = document.createElement("canvas");
+            tmp.width = this.width;
+            tmp.height = this.height;
+            const tctx = tmp.getContext("2d");
+            const sctx = this.getContext("2d");
+            if (tctx && sctx) {
+              const img = CanvasRenderingContext2D.prototype.getImageData.call(
+                sctx,
+                0,
+                0,
+                this.width,
+                this.height
+              );
+              tctx.putImageData(img, 0, 0);
+              return origToDataURL.apply(tmp, arguments);
+            }
+          } catch (_) {}
+        }
+        return origToDataURL.apply(this, arguments);
+      };
+    } catch (_) {}
+
+    const wrapWebGL = (Ctor) => {
+      if (typeof Ctor !== "function") return;
+      try {
+        const origGetParam = Ctor.prototype.getParameter;
+        Ctor.prototype.getParameter = function (pname) {
+          if (pname === 37445) return "Generic";
+          if (pname === 37446) return "Generic Renderer";
+          return origGetParam.apply(this, arguments);
+        };
+      } catch (_) {}
+    };
+    if (typeof WebGLRenderingContext !== "undefined") wrapWebGL(WebGLRenderingContext);
+    if (typeof WebGL2RenderingContext !== "undefined") wrapWebGL(WebGL2RenderingContext);
+
+    try {
+      const origHC = navigator.hardwareConcurrency;
+      if (typeof origHC === "number" && origHC > 4) {
+        Object.defineProperty(navigator, "hardwareConcurrency", {
+          get: () => 4,
+          configurable: true,
+        });
+      }
+    } catch (_) {}
+
+    try {
+      const origDM = navigator.deviceMemory;
+      if (typeof origDM === "number" && origDM > 4) {
+        Object.defineProperty(navigator, "deviceMemory", {
+          get: () => 4,
+          configurable: true,
+        });
+      }
+    } catch (_) {}
+  }
+
   // 1. Inject custom userContent.css & cosmetic ad-hiding if enabled
   const injectUserCss = () => {
     const parent = document.head || document.documentElement;

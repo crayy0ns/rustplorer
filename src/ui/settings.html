@@ -142,6 +142,48 @@
         <div class="setting-label"><strong>Clear History on Exit</strong><span>Automatically sanitize browsing history when closing</span></div>
         <input id="clear-on-exit" type="checkbox" />
       </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>DNS Forwarding (DoH)</strong><span>Use OS resolver or encrypt DNS via DNS-over-HTTPS (restart required)</span></div>
+        <select id="dns-mode" class="input">
+          <option value="system">System DNS</option>
+          <option value="doh">DNS-over-HTTPS (DoH)</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>DoH Provider</strong><span>Trusted encrypted DNS provider</span></div>
+        <select id="dns-provider" class="input">
+          <option value="cloudflare">Cloudflare (1.1.1.1)</option>
+          <option value="quad9">Quad9 (9.9.9.9)</option>
+          <option value="google">Google (8.8.8.8)</option>
+          <option value="adguard">AdGuard DNS</option>
+          <option value="mullvad">Mullvad DoH</option>
+          <option value="custom">Custom HTTPS URL</option>
+        </select>
+      </div>
+      <div id="dns-custom-row" class="setting-row hidden">
+        <div class="setting-label"><strong>Custom DoH HTTPS URL</strong><span>Must start with https:// (no private/loopback hosts)</span></div>
+        <input id="dns-custom-url" class="input" type="url" style="width:260px" placeholder="https://dns.example/dns-query" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>WebRTC IP Leak Guard</strong><span>Strip local LAN/mDNS host ICE candidates</span></div>
+        <input id="block-webrtc" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Anti-Fingerprinting</strong><span>Deterministic canvas noise, WebGL mask &amp; hardware clamping</span></div>
+        <input id="fp-protect" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>GPC / Do Not Track</strong><span>Expose navigator.globalPrivacyControl &amp; doNotTrack = "1"</span></div>
+        <input id="gpc-dnt" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Block 3rd-Party Cookies</strong><span>Isolate cross-site cookies (restart required)</span></div>
+        <input id="block-3p-cookies" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Privacy Check &amp; DNS Dashboard</strong><span>Inspect live privacy score, DoH probe, and WebRTC/fingerprint self-tests</span></div>
+        <button id="btn-open-privacy" class="btn">Open Privacy Check (about:privacy)</button>
+      </div>
     </div>
 
     <div class="card">
@@ -206,6 +248,14 @@
       $("adblock-enabled").checked = c.privacy.adblock_enabled;
       $("https-only").checked = c.privacy.https_only;
       $("clear-on-exit").checked = c.privacy.clear_on_exit;
+      $("dns-mode").value = c.privacy.dns_mode || "system";
+      $("dns-provider").value = c.privacy.dns_provider || "cloudflare";
+      $("dns-custom-url").value = c.privacy.dns_custom_url || "";
+      $("block-webrtc").checked = c.privacy.block_webrtc_ip_leak !== false;
+      $("fp-protect").checked = c.privacy.fingerprint_protection !== false;
+      $("gpc-dnt").checked = c.privacy.do_not_track === true;
+      $("block-3p-cookies").checked = c.privacy.block_third_party_cookies === true;
+      syncDnsUi();
       $("dl-dir-label").textContent = c.downloads.directory;
 
       const sel = $("default-engine");
@@ -234,6 +284,17 @@
         grid.appendChild(row);
       });
     }
+
+    function syncDnsUi() {
+      const isDoh = $("dns-mode").value === "doh";
+      $("dns-provider").disabled = !isDoh;
+      $("dns-custom-row").classList.toggle("hidden", !(isDoh && $("dns-provider").value === "custom"));
+    }
+    $("dns-mode").addEventListener("change", syncDnsUi);
+    $("dns-provider").addEventListener("change", syncDnsUi);
+    $("btn-open-privacy").addEventListener("click", () => {
+      send({ cmd: "new_tab", url: "about:privacy", group_id: null, active: true });
+    });
 
     $("btn-pick-dl").addEventListener("click", () => send({ cmd: "pick_downloads_folder" }));
 
@@ -264,6 +325,13 @@
       cfg.privacy.adblock_enabled = $("adblock-enabled").checked;
       cfg.privacy.https_only = $("https-only").checked;
       cfg.privacy.clear_on_exit = $("clear-on-exit").checked;
+      cfg.privacy.dns_mode = $("dns-mode").value;
+      cfg.privacy.dns_provider = $("dns-provider").value;
+      cfg.privacy.dns_custom_url = $("dns-custom-url").value.trim();
+      cfg.privacy.block_webrtc_ip_leak = $("block-webrtc").checked;
+      cfg.privacy.fingerprint_protection = $("fp-protect").checked;
+      cfg.privacy.do_not_track = $("gpc-dnt").checked;
+      cfg.privacy.block_third_party_cookies = $("block-3p-cookies").checked;
 
       document.querySelectorAll("[data-sc]").forEach((inp) => {
         cfg.shortcuts[inp.dataset.sc] = inp.value.trim();
