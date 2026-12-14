@@ -9,13 +9,16 @@ use crate::browser::download_manager::{
 };
 use crate::browser::events::AppEvent;
 use crate::browser::protocol::protocol_to_display_about;
-use crate::browser::webview_host::{ContextPool, NavPolicy};
+use crate::browser::webview_host::{locked_startup_engine_flags, ContextPool, NavPolicy};
 use crate::browser::window::BrowserWindow;
 use crate::config::paths::AppPaths;
 use crate::config::{AppConfig, TabLayout};
 use crate::core::adblock::{strip_tracking_params, AdBlocker};
 use crate::core::memory::{measure_browser_memory, trim_browser_memory};
 use crate::core::omnibox::{autocomplete, parse_input, OmniboxResolution};
+use crate::core::privacy_check::{
+    compute_privacy_report, probe_doh_endpoint, resolve_doh_url, DnsProbeResult,
+};
 use crate::core::screenshot::{
     capture_viewport_rgba, copy_rgba_to_clipboard, save_png_to_dir, CaptureRegion, ScreenshotResult,
 };
@@ -74,10 +77,15 @@ pub fn run_browser() -> Result<()> {
         .into_iter()
         .collect();
 
+    locked_startup_engine_flags(&initial_config.privacy);
+
     let nav_policy = Arc::new(RwLock::new(NavPolicy {
         adblock: adblock.clone(),
         adblock_enabled: initial_config.privacy.adblock_enabled,
         https_only: initial_config.privacy.https_only,
+        block_webrtc_ip_leak: initial_config.privacy.block_webrtc_ip_leak,
+        fingerprint_protection: initial_config.privacy.fingerprint_protection,
+        do_not_track: initial_config.privacy.do_not_track,
         whitelisted_hosts,
         https_exceptions,
         downloads_dir: PathBuf::from(&initial_config.downloads.directory),
@@ -138,7 +146,7 @@ pub fn run_browser() -> Result<()> {
         user_chrome_css,
         user_content_css,
         proxy: proxy.clone(),
-        _runtime: runtime,
+        runtime,
     };
 
     // Check crash recovery & restore session on startup
@@ -192,10 +200,25 @@ struct BrowserApp {
     user_chrome_css: Arc<String>,
     user_content_css: String,
     proxy: EventLoopProxy<AppEvent>,
-    _runtime: tokio::runtime::Runtime,
+    runtime: tokio::runtime::Runtime,
 }
 
 impl BrowserApp {
+    fn privacy_stats(&self, window_id: WindowId) -> (usize, usize) {
+        let adblock_rules = self
+            .nav_policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .adblock
+            .rule_count();
+        let blocked_session_total = self
+            .windows
+            .get(&window_id)
+            .map(|w| w.tabs.tabs.iter().map(|t| t.blocked_count as usize).sum())
+            .unwrap_or(0);
+        (adblock_rules, blocked_session_total)
+    }
+
     fn startup_restore(&mut self, target: &EventLoopWindowTarget<AppEvent>) -> Result<()> {
         let session = self.storage.load_session().unwrap_or_default();
         // Mark session as active (unclean until graceful exit)
@@ -826,6 +849,9 @@ impl BrowserApp {
                         let mut pol = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
                         pol.adblock_enabled = config.privacy.adblock_enabled;
                         pol.https_only = config.privacy.https_only;
+                        pol.block_webrtc_ip_leak = config.privacy.block_webrtc_ip_leak;
+                        pol.fingerprint_protection = config.privacy.fingerprint_protection;
+                        pol.do_not_track = config.privacy.do_not_track;
                         pol.downloads_dir = PathBuf::from(&config.downloads.directory);
                         win.sync_webview_theme_backgrounds(config.appearance.theme);
                         win.relayout(config);
@@ -889,7 +915,7 @@ impl BrowserApp {
                 self.storage.shrink_memory_fire_and_forget();
                 self.persist_session_if_dirty_async();
                 let proxy = self.proxy.clone();
-                std::thread::spawn(move || {
+                self.runtime.spawn_blocking(move || {
                     let stats = if aggressive_trim {
                         trim_browser_memory()
                     } else {
@@ -1109,6 +1135,9 @@ impl BrowserApp {
                     let mut pol = self.nav_policy.write().unwrap_or_else(|e| e.into_inner());
                     pol.adblock_enabled = cfg_guard.privacy.adblock_enabled;
                     pol.https_only = cfg_guard.privacy.https_only;
+                    pol.block_webrtc_ip_leak = cfg_guard.privacy.block_webrtc_ip_leak;
+                    pol.fingerprint_protection = cfg_guard.privacy.fingerprint_protection;
+                    pol.do_not_track = cfg_guard.privacy.do_not_track;
                     pol.downloads_dir = PathBuf::from(&cfg_guard.downloads.directory);
                     drop(pol);
                     if let Some(win) = self.windows.get_mut(&window_id) {
@@ -1376,7 +1405,109 @@ impl BrowserApp {
                         },
                         target,
                     ),
+                    "privacy_check" => self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::NewTab {
+                            url: Some("about:privacy".into()),
+                            group_id: None,
+                            active: true,
+                        },
+                        target,
+                    ),
                     _ => {}
+                }
+            }
+            ChromeCommand::GetPrivacyReport => {
+                let privacy_cfg = {
+                    self.config
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .privacy
+                        .clone()
+                };
+                let startup_flags = locked_startup_engine_flags(&privacy_cfg).clone();
+                let (adblock_rules, blocked_session_total) = self.privacy_stats(window_id);
+                let report = compute_privacy_report(
+                    &privacy_cfg,
+                    &startup_flags,
+                    adblock_rules,
+                    blocked_session_total,
+                    None,
+                );
+                if let Some(win) = self.windows.get(&window_id) {
+                    win.push_host_event(
+                        source_tab_id.as_deref(),
+                        &HostEvent::PrivacyReport {
+                            report: Box::new(report),
+                        },
+                    );
+                }
+            }
+            ChromeCommand::RunPrivacyCheck => {
+                let privacy_cfg = {
+                    self.config
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .privacy
+                        .clone()
+                };
+                let startup_flags = locked_startup_engine_flags(&privacy_cfg).clone();
+                let (adblock_rules, blocked_session_total) = self.privacy_stats(window_id);
+
+                if let Some(doh_url) = resolve_doh_url(
+                    &privacy_cfg.dns_mode,
+                    &privacy_cfg.dns_provider,
+                    &privacy_cfg.dns_custom_url,
+                ) {
+                    let http_client = self.downloads.http_client().clone();
+                    let proxy = self.proxy.clone();
+                    self.runtime.spawn(async move {
+                        let probe = probe_doh_endpoint(&http_client, &doh_url).await;
+                        let report = compute_privacy_report(
+                            &privacy_cfg,
+                            &startup_flags,
+                            adblock_rules,
+                            blocked_session_total,
+                            Some(probe),
+                        );
+                        let _ = proxy.send_event(AppEvent::PushHostEvent {
+                            window_id,
+                            tab_id: source_tab_id,
+                            event: Box::new(HostEvent::PrivacyReport {
+                                report: Box::new(report),
+                            }),
+                        });
+                    });
+                } else {
+                    let is_doh = privacy_cfg.dns_mode.trim().eq_ignore_ascii_case("doh");
+                    let probe = DnsProbeResult {
+                        mode: if is_doh { "doh".into() } else { "system".into() },
+                        endpoint: None,
+                        ok: !is_doh,
+                        latency_ms: None,
+                        answer_count: None,
+                        detail: if is_doh {
+                            "DoH selected, but custom URL is invalid or non-public HTTPS".into()
+                        } else {
+                            "System DNS active (no DoH endpoint configured)".into()
+                        },
+                    };
+                    let report = compute_privacy_report(
+                        &privacy_cfg,
+                        &startup_flags,
+                        adblock_rules,
+                        blocked_session_total,
+                        Some(probe),
+                    );
+                    if let Some(win) = self.windows.get(&window_id) {
+                        win.push_host_event(
+                            source_tab_id.as_deref(),
+                            &HostEvent::PrivacyReport {
+                                report: Box::new(report),
+                            },
+                        );
+                    }
                 }
             }
             ChromeCommand::NewTab {

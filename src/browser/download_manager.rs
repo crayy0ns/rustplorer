@@ -83,6 +83,10 @@ impl DownloadManager {
         }
     }
 
+    pub fn http_client(&self) -> &reqwest::Client {
+        &self.http_client
+    }
+
     pub fn active_count(&self) -> usize {
         self.active
             .values()

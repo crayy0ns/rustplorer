@@ -206,6 +206,12 @@ pub struct PrivacyConfig {
     pub https_only: bool,
     pub do_not_track: bool,
     pub clear_on_exit: bool,
+    pub dns_mode: String,
+    pub dns_provider: String,
+    pub dns_custom_url: String,
+    pub block_webrtc_ip_leak: bool,
+    pub fingerprint_protection: bool,
+    pub block_third_party_cookies: bool,
 }
 
 impl Default for PrivacyConfig {
@@ -215,6 +221,12 @@ impl Default for PrivacyConfig {
             https_only: false,
             do_not_track: true,
             clear_on_exit: false,
+            dns_mode: "system".to_string(),
+            dns_provider: "cloudflare".to_string(),
+            dns_custom_url: String::new(),
+            block_webrtc_ip_leak: true,
+            fingerprint_protection: true,
+            block_third_party_cookies: false,
         }
     }
 }

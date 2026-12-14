@@ -940,6 +940,7 @@ impl BrowserWindow {
                     | HostEvent::HistoryData { .. }
                     | HostEvent::DownloadsData { .. }
                     | HostEvent::ConfigData { .. }
+                    | HostEvent::PrivacyReport { .. }
                     | HostEvent::NewTabData { .. }
                     | HostEvent::ReaderData { .. }
                     | HostEvent::GoonData { .. }

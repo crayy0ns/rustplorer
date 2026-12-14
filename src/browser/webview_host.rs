@@ -1,8 +1,9 @@
 use crate::browser::download_manager::ensure_unique_path;
 use crate::browser::events::AppEvent;
 use crate::browser::protocol::{handle_rustplorer_protocol, resolve_about_to_protocol, INJECT_PAGE_JS};
-use crate::config::{AppConfig, ThemeMode};
+use crate::config::{AppConfig, PrivacyConfig, ThemeMode};
 use crate::core::adblock::AdBlocker;
+use crate::core::privacy_check::StartupEngineFlags;
 use crate::core::shortcuts::ShortcutMap;
 use crate::core::tabs::{GroupId, TabId};
 use crate::error::{BrowserError, Result};
@@ -10,7 +11,7 @@ use crate::ipc::is_allowed_tab_navigation;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use tao::event_loop::EventLoopProxy;
 use tao::window::{Window, WindowId};
 use tempfile::TempDir;
@@ -37,6 +38,9 @@ pub struct NavPolicy {
     pub adblock: Arc<AdBlocker>,
     pub adblock_enabled: bool,
     pub https_only: bool,
+    pub block_webrtc_ip_leak: bool,
+    pub fingerprint_protection: bool,
+    pub do_not_track: bool,
     pub whitelisted_hosts: HashSet<String>,
     pub https_exceptions: HashSet<String>,
     pub downloads_dir: PathBuf,
@@ -132,27 +136,55 @@ pub fn set_webview_low_memory(wv: &WebView, low: bool) {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn memory_saver_browser_args(block_autoplay: bool, _max_loaded_tabs: usize) -> String {
+static STARTUP_ENGINE_FLAGS: OnceLock<StartupEngineFlags> = OnceLock::new();
+static SESSION_SEED: OnceLock<u32> = OnceLock::new();
+
+/// Locks and returns the process-wide startup engine privacy flags (initialized once per process).
+pub fn locked_startup_engine_flags(config: &PrivacyConfig) -> &'static StartupEngineFlags {
+    STARTUP_ENGINE_FLAGS.get_or_init(|| StartupEngineFlags::from_config(config))
+}
+
+fn session_seed() -> u32 {
+    *SESSION_SEED.get_or_init(|| (uuid::Uuid::new_v4().as_u128() as u32) | 1)
+}
+
+/// Builds WebView2 additional browser args using process-locked `StartupEngineFlags`.
+pub fn startup_browser_args(config: &AppConfig) -> String {
+    let flags = locked_startup_engine_flags(&config.privacy);
+    let mut enable_features = String::from(
+        "AutomaticLazyFrameLoading,LazyImageLoading,IntensiveWakeUpThrottling,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
+    );
+    if flags.block_third_party_cookies {
+        enable_features.push_str(",BlockThirdPartyCookies");
+    }
+
     // Keep browser args consistent across runs so WebView2 reuses the same user data environment & cookies reliably
-    let mut args = String::from(
+    let mut args = format!(
         "--renderer-process-limit=3 \
          --process-per-site \
          --js-flags=\"--max-old-space-size=256 --optimize-for-size\" \
          --disk-cache-size=33554432 \
          --media-cache-size=16777216 \
          --disable-features=BackForwardCache,Prerender2,OptimizationHints,Translate,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,CalculateNativeWinOcclusion \
-         --enable-features=AutomaticLazyFrameLoading,LazyImageLoading,IntensiveWakeUpThrottling,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes \
+         --enable-features={enable_features} \
          --disable-extensions \
          --disable-sync \
          --disable-component-update \
          --disable-domain-reliability \
          --disable-breakpad \
          --disable-speech-api \
-         --no-pings",
+         --no-pings"
     );
-    if block_autoplay {
+    if config.tabs.block_background_autoplay {
         args.push_str(" --autoplay-policy=document-user-activation-required");
+    }
+    if let Some(ref doh_url) = flags.dns_endpoint {
+        args.push_str(&format!(
+            " --dns-over-https-mode=secure --dns-over-https-templates=\"{doh_url}\""
+        ));
+    }
+    if flags.block_webrtc_ip_leak {
+        args.push_str(" --force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     }
     args
 }
@@ -183,7 +215,7 @@ fn prepare_chrome_builder<'a>(
     #[cfg(target_os = "windows")]
     let browser_args = {
         let cfg = config.read().unwrap_or_else(|e| e.into_inner());
-        memory_saver_browser_args(cfg.tabs.block_background_autoplay, cfg.tabs.max_loaded_tabs)
+        startup_browser_args(&cfg)
     };
 
     let mut builder = WebViewBuilder::with_web_context(ctx)
@@ -339,7 +371,7 @@ pub fn build_tab_webview(
     #[cfg(target_os = "windows")]
     let browser_args = {
         let cfg = config.read().unwrap_or_else(|e| e.into_inner());
-        memory_saver_browser_args(cfg.tabs.block_background_autoplay, cfg.tabs.max_loaded_tabs)
+        startup_browser_args(&cfg)
     };
     let ctx = ctx_pool.context_for_group(group_id, is_private);
 
@@ -433,19 +465,19 @@ pub fn build_tab_webview(
                 return false;
             }
 
-            let lower = url.trim().to_ascii_lowercase();
-            if lower.starts_with("rustplorer://")
-                || lower.starts_with("http://rustplorer.")
-                || lower.starts_with("https://rustplorer.")
-                || lower.starts_with("data:")
-                || lower.starts_with("blob:")
-                || lower.starts_with("file:")
-                || lower.starts_with("about:")
+            let trimmed = url.trim();
+            if starts_with_ascii_ci(trimmed, "rustplorer://")
+                || starts_with_ascii_ci(trimmed, "http://rustplorer.")
+                || starts_with_ascii_ci(trimmed, "https://rustplorer.")
+                || starts_with_ascii_ci(trimmed, "data:")
+                || starts_with_ascii_ci(trimmed, "blob:")
+                || starts_with_ascii_ci(trimmed, "file:")
+                || starts_with_ascii_ci(trimmed, "about:")
             {
                 return true;
             }
 
-            let req_host = Url::parse(&url)
+            let req_host = Url::parse(trimmed)
                 .ok()
                 .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
                 .unwrap_or_default();
@@ -462,7 +494,7 @@ pub fn build_tab_webview(
             if policy.adblock_enabled
                 && policy
                     .adblock
-                    .should_block(&url, &effective_page_host, is_whitelisted)
+                    .should_block(trimmed, &effective_page_host, is_whitelisted)
             {
                 let _ = proxy_nav.send_event(AppEvent::AdBlocked {
                     window_id,
@@ -472,7 +504,7 @@ pub fn build_tab_webview(
             }
 
             if policy.https_only
-                && lower.starts_with("http://")
+                && starts_with_ascii_ci(trimmed, "http://")
                 && !is_local_host(&req_host)
                 && !policy.https_exceptions.contains(&req_host)
             {
@@ -730,6 +762,10 @@ fn build_init_script(
     let css_json = serde_json::to_string(user_content_css).unwrap_or_else(|_| "\"\"".into());
     let tab_json = serde_json::to_string(tab_id).unwrap_or_else(|_| "\"\"".into());
     let enabled = policy.adblock_enabled;
+    let webrtc_guard = policy.block_webrtc_ip_leak;
+    let fp_protect = policy.fingerprint_protection;
+    let gpc_dnt = policy.do_not_track;
+    let seed = session_seed();
 
     format!(
         "(() => {{\n\
@@ -766,8 +802,17 @@ fn build_init_script(
          window.__RP_ADBLOCK_ENABLED = {enabled};\n\
          window.__RP_ADBLOCK_DOMAINS = {domains_json};\n\
          window.__RP_USER_CONTENT_CSS = {css_json};\n\
+         window.__RP_WEBRTC_GUARD = {webrtc_guard};\n\
+         window.__RP_FP_PROTECT = {fp_protect};\n\
+         window.__RP_GPC_DNT = {gpc_dnt};\n\
+         window.__RP_SESSION_SEED = {seed};\n\
          {INJECT_PAGE_JS}"
     )
+}
+
+fn starts_with_ascii_ci(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
 fn is_local_host(host: &str) -> bool {

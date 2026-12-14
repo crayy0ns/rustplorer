@@ -89,6 +89,8 @@ impl TabState {
         let is_https = url.starts_with("https://") || is_internal;
         let title = if url == "about:newtab" {
             "New Tab".to_string()
+        } else if url.starts_with("about:privacy") {
+            "Privacy Check & DNS".to_string()
         } else if url.starts_with("about:goon") {
             "Goon Corner".to_string()
         } else {

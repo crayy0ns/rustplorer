@@ -2,6 +2,7 @@ pub mod internal_pages;
 
 use crate::config::{AppConfig, ReaderTheme, TabLayout};
 use crate::core::omnibox::AutocompleteItem;
+use crate::core::privacy_check::PrivacyReport;
 use crate::core::reader::ReaderArticle;
 use crate::core::screenshot::{CaptureRegion, ScreenshotResult};
 use crate::core::tabs::{HistoryNavEntry, TabGroup, TabState};
@@ -216,6 +217,8 @@ pub enum ChromeCommand {
     SaveConfig {
         config: Box<AppConfig>,
     },
+    GetPrivacyReport,
+    RunPrivacyCheck,
     GetNewTabData,
     AddSpeedDial {
         title: String,
@@ -466,6 +469,8 @@ pub fn is_command_allowed_from_content(cmd: &ChromeCommand, is_internal: bool) -
             cmd,
             ChromeCommand::GetConfig
                 | ChromeCommand::SaveConfig { .. }
+                | ChromeCommand::GetPrivacyReport
+                | ChromeCommand::RunPrivacyCheck
                 | ChromeCommand::GetNewTabData
                 | ChromeCommand::AddSpeedDial { .. }
                 | ChromeCommand::RemoveSpeedDial { .. }
@@ -605,6 +610,9 @@ pub enum HostEvent {
     },
     ConfigData {
         config: AppConfig,
+    },
+    PrivacyReport {
+        report: Box<PrivacyReport>,
     },
     NewTabData {
         config: AppConfig,

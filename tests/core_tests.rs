@@ -1074,3 +1074,189 @@ fn test_security_download_filename_path_validation_and_favicon() {
     assert_eq!(sanitize_favicon("file:///C:/icon.png"), "");
     assert_eq!(sanitize_favicon("http://rustplorer.about/icon.png"), "");
 }
+
+#[test]
+fn test_doh_url_resolution_and_validation() {
+    use rustplorer::core::privacy_check::resolve_doh_url;
+
+    assert_eq!(resolve_doh_url("system", "cloudflare", ""), None);
+    assert_eq!(
+        resolve_doh_url("doh", "cloudflare", ""),
+        Some("https://cloudflare-dns.com/dns-query".to_string())
+    );
+    assert_eq!(
+        resolve_doh_url("doh", "quad9", ""),
+        Some("https://dns.quad9.net/dns-query".to_string())
+    );
+    assert_eq!(
+        resolve_doh_url("doh", "google", ""),
+        Some("https://dns.google/dns-query".to_string())
+    );
+    assert_eq!(
+        resolve_doh_url("doh", "adguard", ""),
+        Some("https://dns.adguard-dns.com/dns-query".to_string())
+    );
+    assert_eq!(
+        resolve_doh_url("doh", "mullvad", ""),
+        Some("https://dns.mullvad.net/dns-query".to_string())
+    );
+
+    // Valid custom HTTPS DoH URL
+    assert_eq!(
+        resolve_doh_url("doh", "custom", "https://dns.nextdns.io/abc123"),
+        Some("https://dns.nextdns.io/abc123".to_string())
+    );
+
+    // Reject non-HTTPS, quotes, whitespace, control chars, credentials, loopback & private hosts
+    assert_eq!(resolve_doh_url("doh", "custom", "http://dns.example.com/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://dns.example.com/dns query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://dns.example.com/\"bad\""), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://dns.example.com/\n"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://user:pass@dns.example.com/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://localhost/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://127.0.0.1/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://10.0.0.1/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://192.168.1.1/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://172.16.0.1/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://169.254.169.254/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://[::1]/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://[fe80::1]/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://[fc00::1]/dns-query"), None);
+    assert_eq!(resolve_doh_url("doh", "custom", "https://router.local/dns-query"), None);
+}
+
+#[test]
+fn test_doh_dns_wire_encode_and_decode() {
+    use rustplorer::core::privacy_check::{build_doh_dns_query, parse_doh_dns_answer_count};
+
+    let pkt = build_doh_dns_query("example.com");
+    // 12-byte header + (1+7) + (1+3) + 1(root) + 4(qtype+qclass) = 29 bytes
+    assert_eq!(pkt.len(), 29);
+    assert_eq!(&pkt[0..12], &[0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(pkt[12], 7);
+    assert_eq!(&pkt[13..20], b"example");
+    assert_eq!(pkt[20], 3);
+    assert_eq!(&pkt[21..24], b"com");
+    assert_eq!(pkt[24], 0);
+    assert_eq!(&pkt[25..29], &[0, 1, 0, 1]);
+
+    // Valid DNS response (QR=1, RCODE=0, ANCOUNT=2)
+    let valid_resp = [0x00, 0x00, 0x81, 0x80, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00];
+    assert_eq!(parse_doh_dns_answer_count(&valid_resp), Some(2));
+
+    // Reject truncated, query (QR=0), and non-NOERROR responses
+    assert_eq!(parse_doh_dns_answer_count(&[0x00; 11]), None);
+    assert_eq!(parse_doh_dns_answer_count(&pkt), None);
+    let nxdomain = [0x00, 0x00, 0x81, 0x83, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    assert_eq!(parse_doh_dns_answer_count(&nxdomain), None);
+}
+
+#[test]
+fn test_privacy_report_scoring_and_restart_detection() {
+    use rustplorer::config::PrivacyConfig;
+    use rustplorer::core::privacy_check::{compute_privacy_report, StartupEngineFlags};
+
+    let all_on = PrivacyConfig {
+        adblock_enabled: true,
+        https_only: true,
+        do_not_track: true,
+        clear_on_exit: true,
+        dns_mode: "doh".into(),
+        dns_provider: "cloudflare".into(),
+        dns_custom_url: String::new(),
+        block_webrtc_ip_leak: true,
+        fingerprint_protection: true,
+        block_third_party_cookies: true,
+    };
+    let startup_matching = StartupEngineFlags::from_config(&all_on);
+    let report_max = compute_privacy_report(&all_on, &startup_matching, 1200, 7, None);
+    assert_eq!(report_max.score, 100);
+    assert_eq!(report_max.grade, "A+");
+    assert!(!report_max.restart_required);
+    assert_eq!(report_max.adblock_rules, 1200);
+    assert_eq!(report_max.blocked_session_total, 7);
+
+    // Changing DoH or WebRTC or 3rd-party cookies vs startup flags triggers restart_required
+    let mut modified = all_on.clone();
+    modified.dns_provider = "quad9".into();
+    let report_restart = compute_privacy_report(&modified, &startup_matching, 1200, 7, None);
+    assert!(report_restart.restart_required);
+
+    let all_off = PrivacyConfig {
+        adblock_enabled: false,
+        https_only: false,
+        do_not_track: false,
+        clear_on_exit: false,
+        dns_mode: "system".into(),
+        dns_provider: "cloudflare".into(),
+        dns_custom_url: String::new(),
+        block_webrtc_ip_leak: false,
+        fingerprint_protection: false,
+        block_third_party_cookies: false,
+    };
+    let report_min = compute_privacy_report(&all_off, &StartupEngineFlags::from_config(&all_off), 0, 0, None);
+    assert_eq!(report_min.score, 0);
+    assert_eq!(report_min.grade, "D");
+    assert!(!report_min.restart_required);
+}
+
+#[test]
+fn test_privacy_config_toml_backward_compat_and_roundtrip() {
+    use rustplorer::config::PrivacyConfig;
+
+    // Legacy config.toml with only the original 4 fields
+    let legacy_toml = r#"
+[privacy]
+adblock_enabled = false
+https_only = true
+do_not_track = false
+clear_on_exit = true
+"#;
+    let parsed: AppConfig = toml::from_str(legacy_toml).expect("legacy toml should parse");
+    assert!(!parsed.privacy.adblock_enabled);
+    assert!(parsed.privacy.https_only);
+    assert!(!parsed.privacy.do_not_track);
+    assert!(parsed.privacy.clear_on_exit);
+    assert_eq!(parsed.privacy.dns_mode, "system");
+    assert_eq!(parsed.privacy.dns_provider, "cloudflare");
+    assert_eq!(parsed.privacy.dns_custom_url, "");
+    assert!(parsed.privacy.block_webrtc_ip_leak);
+    assert!(parsed.privacy.fingerprint_protection);
+    assert!(!parsed.privacy.block_third_party_cookies);
+
+    // Full roundtrip
+    let full = AppConfig {
+        privacy: PrivacyConfig {
+            adblock_enabled: true,
+            https_only: true,
+            do_not_track: true,
+            clear_on_exit: false,
+            dns_mode: "doh".into(),
+            dns_provider: "mullvad".into(),
+            dns_custom_url: String::new(),
+            block_webrtc_ip_leak: true,
+            fingerprint_protection: true,
+            block_third_party_cookies: true,
+        },
+        ..Default::default()
+    };
+    let serialized = toml::to_string_pretty(&full).expect("serialize");
+    let roundtrip: AppConfig = toml::from_str(&serialized).expect("deserialize");
+    assert_eq!(roundtrip.privacy.dns_mode, "doh");
+    assert_eq!(roundtrip.privacy.dns_provider, "mullvad");
+    assert!(roundtrip.privacy.block_third_party_cookies);
+}
+
+#[test]
+fn test_privacy_ipc_privilege_and_about_protocol() {
+    use rustplorer::browser::protocol::{protocol_to_display_about, resolve_about_to_protocol};
+
+    assert_eq!(resolve_about_to_protocol("about:privacy"), "rustplorer://about/privacy");
+    assert_eq!(protocol_to_display_about("rustplorer://about/privacy"), "about:privacy");
+
+    // GetPrivacyReport & RunPrivacyCheck allowed ONLY from internal about: pages (and chrome), never external sites
+    assert!(!is_command_allowed_from_content(&ChromeCommand::GetPrivacyReport, false));
+    assert!(!is_command_allowed_from_content(&ChromeCommand::RunPrivacyCheck, false));
+    assert!(is_command_allowed_from_content(&ChromeCommand::GetPrivacyReport, true));
+    assert!(is_command_allowed_from_content(&ChromeCommand::RunPrivacyCheck, true));
+}

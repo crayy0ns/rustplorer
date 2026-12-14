@@ -17,6 +17,7 @@ pub const DOWNLOADS_HTML: &str = include_str!("../ui/downloads.html");
 pub const READER_HTML: &str = include_str!("../ui/reader.html");
 pub const HTTPS_WARNING_HTML: &str = include_str!("../ui/https_warning.html");
 pub const GOON_HTML: &str = include_str!("../ui/goon.html");
+pub const PRIVACY_HTML: &str = include_str!("../ui/privacy.html");
 
 /// Maps `about:*` URLs to internal `rustplorer://about/*` URLs.
 pub fn resolve_about_to_protocol(url: &str) -> String {
@@ -35,6 +36,7 @@ pub fn resolve_about_to_protocol(url: &str) -> String {
             "reader" => "rustplorer://about/reader",
             "https-warning" => "rustplorer://about/https-warning",
             "goon" => "rustplorer://about/goon",
+            "privacy" => "rustplorer://about/privacy",
             _ => "rustplorer://about/newtab",
         };
         if let Some(q) = query {
@@ -181,6 +183,11 @@ pub fn handle_rustplorer_protocol(
             StatusCode::OK,
             "text/html; charset=utf-8",
             Cow::Borrowed(GOON_HTML.as_bytes()),
+        ),
+        ("about", "privacy") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(PRIVACY_HTML.as_bytes()),
         ),
         _ => (
             StatusCode::NOT_FOUND,
