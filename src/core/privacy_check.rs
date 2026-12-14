@@ -11,6 +11,8 @@ pub struct StartupEngineFlags {
     pub dns_endpoint: Option<String>,
     pub block_webrtc_ip_leak: bool,
     pub block_third_party_cookies: bool,
+    pub block_hardware_apis: bool,
+    pub strict_tracking_prevention: bool,
 }
 
 impl StartupEngineFlags {
@@ -31,6 +33,8 @@ impl StartupEngineFlags {
             dns_endpoint,
             block_webrtc_ip_leak: config.block_webrtc_ip_leak,
             block_third_party_cookies: config.block_third_party_cookies,
+            block_hardware_apis: config.block_hardware_apis,
+            strict_tracking_prevention: config.strict_tracking_prevention,
         }
     }
 }
@@ -89,6 +93,11 @@ pub fn resolve_doh_url(mode: &str, provider: &str, custom_url: &str) -> Option<S
         "custom" => validate_custom_doh_url(custom_url),
         _ => None,
     }
+}
+
+/// Returns `true` if `url` is a valid public `https://` DoH endpoint without whitespace, quotes, or control chars.
+pub fn is_valid_custom_doh_url(url: &str) -> bool {
+    validate_custom_doh_url(url).is_some()
 }
 
 fn validate_custom_doh_url(raw: &str) -> Option<String> {
@@ -177,33 +186,36 @@ pub fn compute_privacy_report(
         || (saved_dns_is_doh && saved_doh.is_some() && startup_flags.dns_mode != "doh")
         || (!saved_dns_is_doh && startup_flags.dns_mode == "doh")
         || config.block_webrtc_ip_leak != startup_flags.block_webrtc_ip_leak
-        || config.block_third_party_cookies != startup_flags.block_third_party_cookies;
+        || config.block_third_party_cookies != startup_flags.block_third_party_cookies
+        || config.block_hardware_apis != startup_flags.block_hardware_apis
+        || config.strict_tracking_prevention != startup_flags.strict_tracking_prevention;
 
     let mut score: u8 = 0;
-    let mut checks = Vec::with_capacity(8);
+    let mut checks = Vec::with_capacity(11);
 
-    // 1. Ad & Tracker Blocker (25 pts)
+    // --- Connection Privacy ---
+    // 1. Network Subresource Ad & Tracker Blocker (20 pts)
     if config.adblock_enabled {
-        score = score.saturating_add(25);
+        score = score.saturating_add(20);
         checks.push(PrivacyCheckItem {
             id: "adblock".into(),
-            label: "Ad & Tracker Blocker".into(),
+            label: "Network Subresource Ad & Tracker Blocker".into(),
             status: "pass".into(),
             detail: format!("{adblock_rules} active filter rules; {blocked_session_total} blocked this session"),
         });
     } else {
         checks.push(PrivacyCheckItem {
             id: "adblock".into(),
-            label: "Ad & Tracker Blocker".into(),
+            label: "Network Subresource Ad & Tracker Blocker".into(),
             status: "off".into(),
             detail: "Disabled — trackers and ads are allowed".into(),
         });
     }
 
-    // 2. DNS-over-HTTPS (20 pts)
+    // 2. DNS-over-HTTPS (15 pts)
     if saved_dns_is_doh {
         if let Some(ref url) = saved_doh {
-            score = score.saturating_add(20);
+            score = score.saturating_add(15);
             let detail = if startup_flags.dns_endpoint.as_deref() == Some(url.as_str()) {
                 format!("Encrypted DoH active via {url}")
             } else {
@@ -236,9 +248,27 @@ pub fn compute_privacy_report(
         });
     }
 
-    // 3. WebRTC IP Leak Guard (15 pts)
+    // 3. HTTPS-Only Mode (10 pts)
+    if config.https_only {
+        score = score.saturating_add(10);
+        checks.push(PrivacyCheckItem {
+            id: "https_only".into(),
+            label: "HTTPS-Only Mode".into(),
+            status: "pass".into(),
+            detail: "Plain HTTP navigations and active mixed content are blocked".into(),
+        });
+    } else {
+        checks.push(PrivacyCheckItem {
+            id: "https_only".into(),
+            label: "HTTPS-Only Mode".into(),
+            status: "warn".into(),
+            detail: "Off — unencrypted HTTP connections are permitted".into(),
+        });
+    }
+
+    // 4. WebRTC IP Leak Guard (10 pts)
     if config.block_webrtc_ip_leak {
-        score = score.saturating_add(15);
+        score = score.saturating_add(10);
         let needs_restart = config.block_webrtc_ip_leak != startup_flags.block_webrtc_ip_leak;
         checks.push(PrivacyCheckItem {
             id: "webrtc".into(),
@@ -259,83 +289,97 @@ pub fn compute_privacy_report(
         });
     }
 
-    // 4. Anti-Fingerprinting (15 pts)
-    if config.fingerprint_protection {
-        score = score.saturating_add(15);
-        checks.push(PrivacyCheckItem {
-            id: "fingerprint".into(),
-            label: "Anti-Fingerprinting".into(),
-            status: "pass".into(),
-            detail: "Canvas LSB noise, WebGL renderer masking, and hardware clamping active".into(),
-        });
-    } else {
-        checks.push(PrivacyCheckItem {
-            id: "fingerprint".into(),
-            label: "Anti-Fingerprinting".into(),
-            status: "off".into(),
-            detail: "Disabled — sites can read raw Canvas/WebGL/hardware signals".into(),
-        });
+    // 5. HTTP Sec-GPC / DNT & Cross-Origin Referer Trimming (10 pts: 5 + 5)
+    match (config.do_not_track, config.strip_cross_origin_referrer) {
+        (true, true) => {
+            score = score.saturating_add(10);
+            checks.push(PrivacyCheckItem {
+                id: "gpc_dnt".into(),
+                label: "HTTP Sec-GPC / DNT & Referer Trimming".into(),
+                status: "pass".into(),
+                detail: "Sec-GPC: 1, DNT: 1 headers injected and cross-origin Referer trimmed".into(),
+            });
+        }
+        (true, false) => {
+            score = score.saturating_add(5);
+            checks.push(PrivacyCheckItem {
+                id: "gpc_dnt".into(),
+                label: "HTTP Sec-GPC / DNT & Referer Trimming".into(),
+                status: "warn".into(),
+                detail: "Sec-GPC/DNT active, but cross-origin Referer trimming is off".into(),
+            });
+        }
+        (false, true) => {
+            score = score.saturating_add(5);
+            checks.push(PrivacyCheckItem {
+                id: "gpc_dnt".into(),
+                label: "HTTP Sec-GPC / DNT & Referer Trimming".into(),
+                status: "warn".into(),
+                detail: "Cross-origin Referer trimmed, but Sec-GPC/DNT signals are off".into(),
+            });
+        }
+        (false, false) => {
+            checks.push(PrivacyCheckItem {
+                id: "gpc_dnt".into(),
+                label: "HTTP Sec-GPC / DNT & Referer Trimming".into(),
+                status: "off".into(),
+                detail: "Disabled — GPC/DNT headers and Referer trimming are off".into(),
+            });
+        }
     }
 
-    // 5. HTTPS-Only Mode (10 pts)
-    if config.https_only {
-        score = score.saturating_add(10);
-        checks.push(PrivacyCheckItem {
-            id: "https_only".into(),
-            label: "HTTPS-Only Mode".into(),
-            status: "pass".into(),
-            detail: "Plain HTTP navigations are upgraded or gated by warning".into(),
-        });
-    } else {
-        checks.push(PrivacyCheckItem {
-            id: "https_only".into(),
-            label: "HTTPS-Only Mode".into(),
-            status: "warn".into(),
-            detail: "Off — unencrypted HTTP connections are permitted".into(),
-        });
+    // 6. Strict Tracking Prevention & 3rd-Party Cookie Blocking (10 pts: 5 + 5)
+    match (config.strict_tracking_prevention, config.block_third_party_cookies) {
+        (true, true) => {
+            score = score.saturating_add(10);
+            let needs_restart = config.block_third_party_cookies != startup_flags.block_third_party_cookies
+                || config.strict_tracking_prevention != startup_flags.strict_tracking_prevention;
+            checks.push(PrivacyCheckItem {
+                id: "cookies".into(),
+                label: "Strict Tracking Prevention & 3P Cookies".into(),
+                status: if needs_restart { "warn".into() } else { "pass".into() },
+                detail: if needs_restart {
+                    "Enabled in config (restart required to apply to WebView2)".into()
+                } else {
+                    "WebView2 Strict tracking prevention and 3P cookie blocking active".into()
+                },
+            });
+        }
+        (true, false) => {
+            score = score.saturating_add(5);
+            checks.push(PrivacyCheckItem {
+                id: "cookies".into(),
+                label: "Strict Tracking Prevention & 3P Cookies".into(),
+                status: "warn".into(),
+                detail: "Strict tracking prevention active; 3P cookie blocking is off".into(),
+            });
+        }
+        (false, true) => {
+            score = score.saturating_add(5);
+            checks.push(PrivacyCheckItem {
+                id: "cookies".into(),
+                label: "Strict Tracking Prevention & 3P Cookies".into(),
+                status: "warn".into(),
+                detail: "3P cookies blocked; WebView2 tracking prevention set to Balanced".into(),
+            });
+        }
+        (false, false) => {
+            checks.push(PrivacyCheckItem {
+                id: "cookies".into(),
+                label: "Strict Tracking Prevention & 3P Cookies".into(),
+                status: "off".into(),
+                detail: "Balanced tracking prevention; third-party cookies allowed".into(),
+            });
+        }
     }
 
-    // 6. 3rd-Party Cookie Blocking (5 pts)
-    if config.block_third_party_cookies {
-        score = score.saturating_add(5);
-        let needs_restart =
-            config.block_third_party_cookies != startup_flags.block_third_party_cookies;
-        checks.push(PrivacyCheckItem {
-            id: "cookies".into(),
-            label: "Block 3rd-Party Cookies".into(),
-            status: if needs_restart { "warn".into() } else { "pass".into() },
-            detail: if needs_restart {
-                "Enabled in config (restart required to apply to WebView2)".into()
-            } else {
-                "Cross-site third-party cookies blocked".into()
-            },
-        });
-    } else {
-        checks.push(PrivacyCheckItem {
-            id: "cookies".into(),
-            label: "Block 3rd-Party Cookies".into(),
-            status: "warn".into(),
-            detail: "Off — third-party cookies follow default engine policy".into(),
-        });
-    }
-
-    // 7. GPC & Do Not Track (5 pts)
-    if config.do_not_track {
-        score = score.saturating_add(5);
-        checks.push(PrivacyCheckItem {
-            id: "gpc_dnt".into(),
-            label: "GPC & Do Not Track".into(),
-            status: "pass".into(),
-            detail: "navigator.globalPrivacyControl and navigator.doNotTrack advertised".into(),
-        });
-    } else {
-        checks.push(PrivacyCheckItem {
-            id: "gpc_dnt".into(),
-            label: "GPC & Do Not Track".into(),
-            status: "off".into(),
-            detail: "Disabled — GPC and DNT signals are not sent".into(),
-        });
-    }
+    // 7. Telemetry & Background Networking Disabled (always active, informational)
+    checks.push(PrivacyCheckItem {
+        id: "telemetry".into(),
+        label: "Telemetry & Background Networking Disabled".into(),
+        status: "pass".into(),
+        detail: "Background networking, pings, metrics reporting, and DNS prefetch disabled".into(),
+    });
 
     // 8. Clear History on Exit (5 pts)
     if config.clear_on_exit {
@@ -352,6 +396,66 @@ pub fn compute_privacy_report(
             label: "Clear History on Exit".into(),
             status: "off".into(),
             detail: "Off — browsing history persists across sessions".into(),
+        });
+    }
+
+    // --- Hardware Privacy ---
+    // 9. Default-Deny Device Permissions (5 pts)
+    if config.block_device_permissions {
+        score = score.saturating_add(5);
+        checks.push(PrivacyCheckItem {
+            id: "device_permissions".into(),
+            label: "Default-Deny Device Permissions".into(),
+            status: "pass".into(),
+            detail: "Camera, mic, geolocation, notifications, sensors, MIDI, and clipboard denied by default".into(),
+        });
+    } else {
+        checks.push(PrivacyCheckItem {
+            id: "device_permissions".into(),
+            label: "Default-Deny Device Permissions".into(),
+            status: "off".into(),
+            detail: "Off — sites may prompt for camera, mic, or sensor permissions".into(),
+        });
+    }
+
+    // 10. Hardware Bus API Lockdown (5 pts)
+    if config.block_hardware_apis {
+        score = score.saturating_add(5);
+        let needs_restart = config.block_hardware_apis != startup_flags.block_hardware_apis;
+        checks.push(PrivacyCheckItem {
+            id: "hardware_apis".into(),
+            label: "Hardware Bus API Lockdown".into(),
+            status: if needs_restart { "warn".into() } else { "pass".into() },
+            detail: if needs_restart {
+                "JS hardware API guards active; restart required for Chromium feature flags".into()
+            } else {
+                "WebUSB, WebHID, WebSerial, WebBluetooth, WebNFC, WebXR, and Battery APIs locked down".into()
+            },
+        });
+    } else {
+        checks.push(PrivacyCheckItem {
+            id: "hardware_apis".into(),
+            label: "Hardware Bus API Lockdown".into(),
+            status: "off".into(),
+            detail: "Off — hardware bus APIs follow default browser policy".into(),
+        });
+    }
+
+    // 11. Hardware Fingerprint Spoofing (10 pts)
+    if config.fingerprint_protection {
+        score = score.saturating_add(10);
+        checks.push(PrivacyCheckItem {
+            id: "fingerprint".into(),
+            label: "Hardware Fingerprint Spoofing".into(),
+            status: "pass".into(),
+            detail: "Canvas/Audio noise, WebGL renderer masking, and hardware concurrency clamping active".into(),
+        });
+    } else {
+        checks.push(PrivacyCheckItem {
+            id: "fingerprint".into(),
+            label: "Hardware Fingerprint Spoofing".into(),
+            status: "off".into(),
+            detail: "Disabled — sites can read raw Canvas/Audio/WebGL/hardware signals".into(),
         });
     }
 
