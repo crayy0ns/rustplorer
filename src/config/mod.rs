@@ -199,6 +199,10 @@ impl Default for SearchConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrivacyConfig {
@@ -212,6 +216,14 @@ pub struct PrivacyConfig {
     pub block_webrtc_ip_leak: bool,
     pub fingerprint_protection: bool,
     pub block_third_party_cookies: bool,
+    #[serde(default = "default_true")]
+    pub strip_cross_origin_referrer: bool,
+    #[serde(default = "default_true")]
+    pub block_hardware_apis: bool,
+    #[serde(default = "default_true")]
+    pub block_device_permissions: bool,
+    #[serde(default = "default_true")]
+    pub strict_tracking_prevention: bool,
 }
 
 impl Default for PrivacyConfig {
@@ -227,6 +239,10 @@ impl Default for PrivacyConfig {
             block_webrtc_ip_leak: true,
             fingerprint_protection: true,
             block_third_party_cookies: false,
+            strip_cross_origin_referrer: true,
+            block_hardware_apis: true,
+            block_device_permissions: true,
+            strict_tracking_prevention: true,
         }
     }
 }

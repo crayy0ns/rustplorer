@@ -3,15 +3,16 @@ use crate::browser::events::AppEvent;
 use crate::browser::protocol::{handle_rustplorer_protocol, resolve_about_to_protocol, INJECT_PAGE_JS};
 use crate::config::{AppConfig, PrivacyConfig, ThemeMode};
 use crate::core::adblock::AdBlocker;
-use crate::core::privacy_check::StartupEngineFlags;
+use crate::core::privacy_check::{is_valid_custom_doh_url, StartupEngineFlags};
 use crate::core::shortcuts::ShortcutMap;
 use crate::core::tabs::{GroupId, TabId};
 use crate::error::{BrowserError, Result};
-use crate::ipc::is_allowed_tab_navigation;
+use crate::ipc::{is_allowed_tab_navigation, HostEvent};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tao::event_loop::EventLoopProxy;
 use tao::window::{Window, WindowId};
 use tempfile::TempDir;
@@ -25,10 +26,28 @@ use tao::platform::unix::WindowExtUnix;
 use wry::WebViewBuilderExtUnix;
 #[cfg(target_os = "windows")]
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    ICoreWebView2, ICoreWebView2Environment, ICoreWebView2Profile3, ICoreWebView2Settings4,
+    ICoreWebView2_13, ICoreWebView2_2, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
+    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
+    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+    COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+    COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
+    COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
 };
 #[cfg(target_os = "windows")]
-use webview2_com::{AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler};
+use webview2_com::{
+    take_pwstr, AcceleratorKeyPressedEventHandler, CoTaskMemPWSTR,
+    ContainsFullScreenElementChangedEventHandler, PermissionRequestedEventHandler,
+    WebResourceRequestedEventHandler,
+};
 #[cfg(target_os = "windows")]
 use wry::{MemoryUsageLevel, WebViewBuilderExtWindows, WebViewExtWindows};
 
@@ -161,6 +180,15 @@ pub fn startup_browser_args(config: &AppConfig) -> String {
         enable_features.push_str(",BlockThirdPartyCookies");
     }
 
+    let mut disable_features = String::from(
+        "BackForwardCache,Prerender2,OptimizationHints,Translate,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,CalculateNativeWinOcclusion,AutofillServerCommunication,NetworkTimeServiceQuerying,OptimizationGuideModelDownloading,MediaFeeds,SafeBrowsingEnhancedProtection",
+    );
+    if flags.block_hardware_apis {
+        disable_features.push_str(
+            ",WebBluetooth,WebUSB,WebSerial,WebHID,WebOTP,IdleDetection,GenericSensorExtraClasses,ComputePressure,LocalFontAccess,DirectSockets,KeyboardLock,WebNFC,WebXR",
+        );
+    }
+
     // Keep browser args consistent across runs so WebView2 reuses the same user data environment & cookies reliably
     let mut args = format!(
         "--renderer-process-limit=3 \
@@ -168,7 +196,7 @@ pub fn startup_browser_args(config: &AppConfig) -> String {
          --js-flags=\"--max-old-space-size=256 --optimize-for-size\" \
          --disk-cache-size=33554432 \
          --media-cache-size=16777216 \
-         --disable-features=BackForwardCache,Prerender2,OptimizationHints,Translate,MediaRouter,DialMediaRouteProvider,InterestFeedContentSuggestions,CalculateNativeWinOcclusion \
+         --disable-features={disable_features} \
          --enable-features={enable_features} \
          --disable-extensions \
          --disable-sync \
@@ -176,15 +204,28 @@ pub fn startup_browser_args(config: &AppConfig) -> String {
          --disable-domain-reliability \
          --disable-breakpad \
          --disable-speech-api \
+         --disable-background-networking \
+         --disable-client-side-phishing-detection \
+         --disable-default-apps \
+         --metrics-recording-only \
+         --no-first-run \
+         --no-default-browser-check \
+         --dns-prefetch-disable \
+         --disable-preconnect \
          --no-pings"
     );
+    if flags.block_hardware_apis {
+        args.push_str(" --disable-usb-keyboard-detect");
+    }
     if config.tabs.block_background_autoplay {
         args.push_str(" --autoplay-policy=document-user-activation-required");
     }
     if let Some(ref doh_url) = flags.dns_endpoint {
-        args.push_str(&format!(
-            " --dns-over-https-mode=secure --dns-over-https-templates=\"{doh_url}\""
-        ));
+        if is_valid_custom_doh_url(doh_url) {
+            args.push_str(&format!(
+                " --dns-over-https-mode=secure --dns-over-https-templates=\"{doh_url}\""
+            ));
+        }
     }
     if flags.block_webrtc_ip_leak {
         args.push_str(" --force-webrtc-ip-handling-policy=disable_non_proxied_udp");
@@ -406,6 +447,7 @@ pub fn build_tab_webview(
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
         .unwrap_or_default();
     let top_host = Arc::new(RwLock::new(initial_host));
+    let top_host_nav = top_host.clone();
 
     let dl_policy = nav_policy.clone();
     let proxy_dl_start = proxy.clone();
@@ -427,7 +469,7 @@ pub fn build_tab_webview(
         }
     }
 
-    let init_script = build_init_script(tab_id, is_muted, &nav_policy, user_content_css);
+    let init_script = build_init_script(tab_id, is_muted, &nav_policy, &config, user_content_css);
 
     let mut builder = WebViewBuilder::with_web_context(ctx)
         .with_bounds(bounds)
@@ -493,29 +535,9 @@ pub fn build_tab_webview(
                 .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
                 .unwrap_or_default();
 
-            let current_page_host = top_host.read().unwrap_or_else(|e| e.into_inner()).clone();
-            let effective_page_host = if current_page_host.is_empty() {
-                req_host.clone()
-            } else {
-                current_page_host
-            };
-
-            let is_whitelisted =
-                !effective_page_host.is_empty() && policy.whitelisted_hosts.contains(&effective_page_host);
-            if policy.adblock_enabled
-                && policy
-                    .adblock
-                    .should_block(trimmed, &effective_page_host, is_whitelisted)
-            {
-                let _ = proxy_nav.send_event(AppEvent::AdBlocked {
-                    window_id,
-                    tab_id: tid_nav.clone(),
-                });
-                return false;
-            }
-
             if policy.https_only
                 && starts_with_ascii_ci(trimmed, "http://")
+                && !req_host.is_empty()
                 && !is_local_host(&req_host)
                 && !policy.https_exceptions.contains(&req_host)
             {
@@ -528,8 +550,8 @@ pub fn build_tab_webview(
                 return false;
             }
 
-            if !req_host.is_empty() {
-                let mut h_guard = top_host.write().unwrap_or_else(|e| e.into_inner());
+            if !req_host.is_empty() && !is_internal_or_error_host(&req_host) {
+                let mut h_guard = top_host_nav.write().unwrap_or_else(|e| e.into_inner());
                 *h_guard = req_host;
             }
 
@@ -572,6 +594,17 @@ pub fn build_tab_webview(
     }
 
     let wv = build_child_platform(builder, window)?;
+    attach_webview2_settings_and_profile_hardening(&wv, &config);
+    attach_webview2_web_resource_handler(
+        &wv,
+        window_id,
+        tab_id.clone(),
+        nav_policy.clone(),
+        config.clone(),
+        top_host,
+        proxy.clone(),
+    );
+    attach_webview2_permission_guard(&wv, window_id, tab_id.clone(), nav_policy, config, proxy.clone());
     attach_native_fullscreen_handler(&wv, window_id, proxy.clone());
     attach_native_accelerator_handler(
         &wv,
@@ -766,9 +799,11 @@ fn build_init_script(
     tab_id: &str,
     is_muted: bool,
     nav_policy: &Arc<RwLock<NavPolicy>>,
+    config: &Arc<RwLock<AppConfig>>,
     user_content_css: &str,
 ) -> String {
     let policy = nav_policy.read().unwrap_or_else(|e| e.into_inner());
+    let cfg = config.read().unwrap_or_else(|e| e.into_inner());
     let domains_json = policy.adblock.blocked_domains_json();
     let css_json = serde_json::to_string(user_content_css).unwrap_or_else(|_| "\"\"".into());
     let tab_json = serde_json::to_string(tab_id).unwrap_or_else(|_| "\"\"".into());
@@ -776,6 +811,9 @@ fn build_init_script(
     let webrtc_guard = policy.block_webrtc_ip_leak;
     let fp_protect = policy.fingerprint_protection;
     let gpc_dnt = policy.do_not_track;
+    let hw_privacy = cfg.privacy.block_hardware_apis;
+    let block_perms = cfg.privacy.block_device_permissions;
+    let strip_referrer = cfg.privacy.strip_cross_origin_referrer;
     let seed = session_seed();
 
     format!(
@@ -816,6 +854,9 @@ fn build_init_script(
          window.__RP_WEBRTC_GUARD = {webrtc_guard};\n\
          window.__RP_FP_PROTECT = {fp_protect};\n\
          window.__RP_GPC_DNT = {gpc_dnt};\n\
+         window.__RP_HW_PRIVACY = {hw_privacy};\n\
+         window.__RP_BLOCK_PERMS = {block_perms};\n\
+         window.__RP_STRIP_REFERRER = {strip_referrer};\n\
          window.__RP_SESSION_SEED = {seed};\n\
          {INJECT_PAGE_JS}"
     )
@@ -832,6 +873,453 @@ fn is_local_host(host: &str) -> bool {
         || host == "::1"
         || host.ends_with(".local")
         || host.ends_with(".localhost")
+}
+
+fn is_internal_or_error_host(host: &str) -> bool {
+    host.is_empty()
+        || host == "chromewebdata"
+        || host == "chrome-error"
+        || host.starts_with("rustplorer.")
+}
+
+/// Sanitizes an HTTP `Referer` header across origins:
+/// - Same-origin: preserved unchanged (`Some(referer)`).
+/// - Cross-origin subresource (`!is_document`): stripped (`None`).
+/// - Cross-origin document navigation (`is_document`): trimmed to `scheme://host[:port]/` (or `None` if opaque).
+pub fn sanitize_cross_origin_referer(
+    referer: &str,
+    request_url: &str,
+    is_document: bool,
+) -> Option<String> {
+    let Ok(ref_url) = Url::parse(referer.trim()) else {
+        return None;
+    };
+    let Ok(req_url) = Url::parse(request_url.trim()) else {
+        return None;
+    };
+    if ref_url.origin() == req_url.origin() {
+        return Some(referer.to_string());
+    }
+    if !is_document {
+        return None;
+    }
+    let origin = ref_url.origin().ascii_serialization();
+    if origin == "null" || origin.is_empty() {
+        None
+    } else {
+        Some(format!("{origin}/"))
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct ComGuid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn com_query_interface<S, T>(src: &S, iid_u128: u128) -> Option<T> {
+    use std::ffi::c_void;
+    if std::mem::size_of::<S>() != std::mem::size_of::<*mut c_void>()
+        || std::mem::size_of::<T>() != std::mem::size_of::<*mut c_void>()
+    {
+        return None;
+    }
+    let raw_ptr: *mut c_void = std::ptr::read(src as *const S as *const *mut c_void);
+    if raw_ptr.is_null() {
+        return None;
+    }
+    let guid = ComGuid {
+        data1: (iid_u128 >> 96) as u32,
+        data2: ((iid_u128 >> 80) & 0xffff) as u16,
+        data3: ((iid_u128 >> 64) & 0xffff) as u16,
+        data4: (iid_u128 as u64).to_be_bytes(),
+    };
+    let vtbl = *(raw_ptr as *const *const *const c_void);
+    let qi: unsafe extern "system" fn(*mut c_void, *const ComGuid, *mut *mut c_void) -> i32 =
+        std::mem::transmute(*vtbl);
+    let mut out: *mut c_void = std::ptr::null_mut();
+    let hr = qi(raw_ptr, &guid, &mut out);
+    if hr >= 0 && !out.is_null() {
+        Some(std::mem::transmute_copy(&out))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn attach_webview2_settings_and_profile_hardening(
+    wv: &WebView,
+    config: &Arc<RwLock<AppConfig>>,
+) {
+    const IID_ICOREWEBVIEW2_13: u128 = 0xf75f09a8_667e_4983_88d6_c8773f315e84;
+    const IID_ICOREWEBVIEW2_SETTINGS4: u128 = 0xcb56846c_4168_4d53_b04f_03b6d6796ff2;
+    const IID_ICOREWEBVIEW2_PROFILE3: u128 = 0xb188e659_5685_4e05_bdba_fc640e0f1992;
+
+    let strict_tp = config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .privacy
+        .strict_tracking_prevention;
+
+    let controller = wv.controller();
+    unsafe {
+        let Ok(webview) = controller.CoreWebView2() else {
+            return;
+        };
+        if let Ok(settings) = webview.Settings() {
+            let _ = settings.SetIsStatusBarEnabled(false);
+            if let Some(s4) =
+                com_query_interface::<_, ICoreWebView2Settings4>(&settings, IID_ICOREWEBVIEW2_SETTINGS4)
+            {
+                let _ = s4.SetIsGeneralAutofillEnabled(false);
+                let _ = s4.SetIsPasswordAutosaveEnabled(false);
+            }
+        }
+        if let Some(wv13) =
+            com_query_interface::<ICoreWebView2, ICoreWebView2_13>(&webview, IID_ICOREWEBVIEW2_13)
+        {
+            if let Ok(profile) = wv13.Profile() {
+                if let Some(p3) =
+                    com_query_interface::<_, ICoreWebView2Profile3>(&profile, IID_ICOREWEBVIEW2_PROFILE3)
+                {
+                    let level = if strict_tp {
+                        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
+                    } else {
+                        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+                    };
+                    let _ = p3.SetPreferredTrackingPreventionLevel(level);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_webview2_settings_and_profile_hardening(
+    _wv: &WebView,
+    _config: &Arc<RwLock<AppConfig>>,
+) {
+}
+
+#[cfg(target_os = "windows")]
+fn attach_webview2_web_resource_handler(
+    wv: &WebView,
+    window_id: WindowId,
+    tab_id: TabId,
+    nav_policy: Arc<RwLock<NavPolicy>>,
+    config: Arc<RwLock<AppConfig>>,
+    top_host: Arc<RwLock<String>>,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    const IID_ICOREWEBVIEW2_2: u128 = 0x9e8f0cf8_e670_4b5e_b2bc_73e061e3184c;
+
+    let controller = wv.controller();
+    unsafe {
+        let Ok(webview) = controller.CoreWebView2() else {
+            return;
+        };
+        let env: Option<ICoreWebView2Environment> =
+            com_query_interface::<ICoreWebView2, ICoreWebView2_2>(&webview, IID_ICOREWEBVIEW2_2)
+                .and_then(|wv2| wv2.Environment().ok());
+
+        let star = CoTaskMemPWSTR::from("*");
+        let _ = webview.AddWebResourceRequestedFilter(
+            *star.as_ref().as_pcwstr(),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        );
+
+        let mut token = Default::default();
+        let _ = webview.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let Ok(req) = args.Request() else {
+                    return Ok(());
+                };
+                let mut uri_pw = Default::default();
+                if req.Uri(&mut uri_pw).is_err() {
+                    return Ok(());
+                }
+                let url = take_pwstr(uri_pw);
+                let trimmed = url.trim();
+                if starts_with_ascii_ci(trimmed, "about:")
+                    || starts_with_ascii_ci(trimmed, "rustplorer://")
+                    || starts_with_ascii_ci(trimmed, "data:")
+                    || starts_with_ascii_ci(trimmed, "blob:")
+                    || starts_with_ascii_ci(trimmed, "file:")
+                {
+                    return Ok(());
+                }
+
+                let mut ctx = Default::default();
+                if args.ResourceContext(&mut ctx).is_err() {
+                    return Ok(());
+                }
+                let is_document = ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
+
+                let req_host = Url::parse(trimmed)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                    .unwrap_or_default();
+
+                let policy = nav_policy.read().unwrap_or_else(|e| e.into_inner());
+                let current_page_host = top_host.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let effective_page_host = if current_page_host.is_empty() {
+                    req_host.clone()
+                } else {
+                    current_page_host
+                };
+                let is_whitelisted = !effective_page_host.is_empty()
+                    && policy.whitelisted_hosts.contains(&effective_page_host);
+
+                // 1. Subresource ad & tracker blocking
+                if !is_document
+                    && policy.adblock_enabled
+                    && policy
+                        .adblock
+                        .should_block(trimmed, &effective_page_host, is_whitelisted)
+                {
+                    if let Some(ref e) = env {
+                        let reason = CoTaskMemPWSTR::from("Blocked by Rustplorer Privacy");
+                        let hdrs = CoTaskMemPWSTR::from("");
+                        if let Ok(resp) = e.CreateWebResourceResponse(
+                            None,
+                            403,
+                            *reason.as_ref().as_pcwstr(),
+                            *hdrs.as_ref().as_pcwstr(),
+                        ) {
+                            let _ = args.SetResponse(&resp);
+                        }
+                    }
+                    let _ = proxy.send_event(AppEvent::AdBlocked {
+                        window_id,
+                        tab_id: tab_id.clone(),
+                    });
+                    return Ok(());
+                }
+
+                // 2. Mixed-content active subresource blocking when HTTPS-Only is enabled
+                if !is_document
+                    && policy.https_only
+                    && starts_with_ascii_ci(trimmed, "http://")
+                    && !req_host.is_empty()
+                    && !is_local_host(&req_host)
+                    && !policy.https_exceptions.contains(&req_host)
+                    && (ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
+                        || ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET
+                        || ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+                        || ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH)
+                {
+                    if let Some(ref e) = env {
+                        let reason = CoTaskMemPWSTR::from("Blocked Mixed Content");
+                        let hdrs = CoTaskMemPWSTR::from("");
+                        if let Ok(resp) = e.CreateWebResourceResponse(
+                            None,
+                            403,
+                            *reason.as_ref().as_pcwstr(),
+                            *hdrs.as_ref().as_pcwstr(),
+                        ) {
+                            let _ = args.SetResponse(&resp);
+                        }
+                    }
+                    return Ok(());
+                }
+
+                let do_not_track = policy.do_not_track;
+                drop(policy);
+
+                let strip_referrer = config
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .privacy
+                    .strip_cross_origin_referrer;
+
+                if let Ok(headers) = req.Headers() {
+                    // 3. Inject Sec-GPC: 1 and DNT: 1
+                    if do_not_track {
+                        let gpc = CoTaskMemPWSTR::from("Sec-GPC");
+                        let dnt = CoTaskMemPWSTR::from("DNT");
+                        let one = CoTaskMemPWSTR::from("1");
+                        let _ = headers.SetHeader(*gpc.as_ref().as_pcwstr(), *one.as_ref().as_pcwstr());
+                        let _ = headers.SetHeader(*dnt.as_ref().as_pcwstr(), *one.as_ref().as_pcwstr());
+                    }
+
+                    // 4. Cross-origin Referer trimming
+                    if strip_referrer {
+                        let ref_name = CoTaskMemPWSTR::from("Referer");
+                        let mut ref_pw = Default::default();
+                        if headers
+                            .GetHeader(*ref_name.as_ref().as_pcwstr(), &mut ref_pw)
+                            .is_ok()
+                        {
+                            let referer = take_pwstr(ref_pw);
+                            if !referer.is_empty() {
+                                match sanitize_cross_origin_referer(&referer, trimmed, is_document) {
+                                    None => {
+                                        let _ = headers.RemoveHeader(*ref_name.as_ref().as_pcwstr());
+                                    }
+                                    Some(updated) if updated != referer => {
+                                        let val = CoTaskMemPWSTR::from(updated.as_str());
+                                        let _ = headers.SetHeader(
+                                            *ref_name.as_ref().as_pcwstr(),
+                                            *val.as_ref().as_pcwstr(),
+                                        );
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_webview2_web_resource_handler(
+    _wv: &WebView,
+    _window_id: WindowId,
+    _tab_id: TabId,
+    _nav_policy: Arc<RwLock<NavPolicy>>,
+    _config: Arc<RwLock<AppConfig>>,
+    _top_host: Arc<RwLock<String>>,
+    _proxy: EventLoopProxy<AppEvent>,
+) {
+}
+
+#[cfg(target_os = "windows")]
+fn permission_kind_label(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static str> {
+    if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+        Some("camera")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+        Some("microphone")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+        Some("location")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+        Some("notifications")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS {
+        Some("sensors")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+        Some("clipboard")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS {
+        Some("local fonts")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES {
+        Some("MIDI")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT {
+        Some("window management")
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS {
+        Some("automatic downloads")
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn attach_webview2_permission_guard(
+    wv: &WebView,
+    window_id: WindowId,
+    tab_id: TabId,
+    nav_policy: Arc<RwLock<NavPolicy>>,
+    config: Arc<RwLock<AppConfig>>,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    let last_toast_ms = Arc::new(AtomicU64::new(0));
+    let controller = wv.controller();
+    unsafe {
+        let Ok(webview) = controller.CoreWebView2() else {
+            return;
+        };
+        let mut token = Default::default();
+        let _ = webview.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let block_perms = config
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .privacy
+                    .block_device_permissions;
+                if !block_perms {
+                    return Ok(());
+                }
+
+                let mut uri_pw = Default::default();
+                if args.Uri(&mut uri_pw).is_err() {
+                    return Ok(());
+                }
+                let uri = take_pwstr(uri_pw);
+                let host = Url::parse(uri.trim())
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                    .unwrap_or_default();
+
+                let is_whitelisted = !host.is_empty()
+                    && nav_policy
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .whitelisted_hosts
+                        .contains(&host);
+                if is_whitelisted {
+                    return Ok(());
+                }
+
+                let mut kind = Default::default();
+                if args.PermissionKind(&mut kind).is_err() {
+                    return Ok(());
+                }
+                if let Some(label) = permission_kind_label(kind) {
+                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                    let _ = proxy.send_event(AppEvent::AdBlocked {
+                        window_id,
+                        tab_id: tab_id.clone(),
+                    });
+
+                    let now_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let prev = last_toast_ms.load(Ordering::Relaxed);
+                    if now_ms.saturating_sub(prev) >= 5000
+                        && last_toast_ms
+                            .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+                            .is_ok()
+                    {
+                        let _ = proxy.send_event(AppEvent::PushHostEvent {
+                            window_id,
+                            tab_id: None,
+                            event: Box::new(HostEvent::Toast {
+                                message: format!("Blocked {label} permission request"),
+                                kind: "info".to_string(),
+                            }),
+                        });
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_webview2_permission_guard(
+    _wv: &WebView,
+    _window_id: WindowId,
+    _tab_id: TabId,
+    _nav_policy: Arc<RwLock<NavPolicy>>,
+    _config: Arc<RwLock<AppConfig>>,
+    _proxy: EventLoopProxy<AppEvent>,
+) {
 }
 
 /// Checks whether a file path is non-empty (helper for clean optional path checks).

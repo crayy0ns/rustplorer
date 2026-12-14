@@ -245,10 +245,13 @@ impl AdBlocker {
         if is_whitelisted {
             return false;
         }
-        if request_url.len() >= 6 && request_url[..6].eq_ignore_ascii_case("about:") {
-            return false;
-        }
-        if request_url.len() >= 13 && request_url[..13].eq_ignore_ascii_case("rustplorer://") {
+        if (request_url.len() >= 6 && request_url[..6].eq_ignore_ascii_case("about:"))
+            || (request_url.len() >= 13
+                && request_url[..13].eq_ignore_ascii_case("rustplorer://"))
+            || (request_url.len() >= 5 && request_url[..5].eq_ignore_ascii_case("data:"))
+            || (request_url.len() >= 5 && request_url[..5].eq_ignore_ascii_case("blob:"))
+            || (request_url.len() >= 5 && request_url[..5].eq_ignore_ascii_case("file:"))
+        {
             return false;
         }
         let lower_url = request_url.to_ascii_lowercase();
@@ -268,10 +271,11 @@ impl AdBlocker {
             return false;
         }
 
-        // Do not block first-party host root itself if user navigated directly there unless subpath matched.
+        // Do not block first-party host (or parent/subdomain) itself if user navigated directly there unless subpath matched.
         let is_same_site = !page_host.is_empty()
             && !req_host.is_empty()
-            && host_matches_domain(&req_host, page_host);
+            && (host_matches_domain(&req_host, page_host)
+                || host_matches_domain(page_host, &req_host));
 
         if !is_same_site && any_domain_suffix_in(&self.blocked_domains, &req_host) {
             return true;
