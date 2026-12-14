@@ -201,6 +201,22 @@
         <input id="block-3p-cookies" type="checkbox" />
       </div>
       <div class="setting-row">
+        <div class="setting-label"><strong>Strip Cross-Origin Referrer</strong><span>Trim Referer header to origin on cross-site requests</span></div>
+        <input id="strip-referrer" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Block Hardware &amp; Sensor APIs</strong><span>Block Battery, USB, HID, Serial, Bluetooth, MIDI &amp; Gamepads</span></div>
+        <input id="block-hw-apis" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Block Device Permissions</strong><span>Deny camera, mic, geolocation &amp; sensor prompts</span></div>
+        <input id="block-dev-perms" type="checkbox" />
+      </div>
+      <div class="setting-row">
+        <div class="setting-label"><strong>Strict Tracking Prevention</strong><span>Block third-party trackers, beacons &amp; telemetry</span></div>
+        <input id="strict-tp" type="checkbox" />
+      </div>
+      <div class="setting-row">
         <div class="setting-label"><strong>Privacy Check &amp; DNS Dashboard</strong><span>Inspect live privacy score, DoH probe, and WebRTC/fingerprint self-tests</span></div>
         <button id="btn-open-privacy" class="btn">Open Privacy Check (about:privacy)</button>
       </div>
@@ -276,6 +292,10 @@
       $("fp-protect").checked = c.privacy.fingerprint_protection !== false;
       $("gpc-dnt").checked = c.privacy.do_not_track === true;
       $("block-3p-cookies").checked = c.privacy.block_third_party_cookies === true;
+      $("strip-referrer").checked = c.privacy.strip_cross_origin_referrer ?? true;
+      $("block-hw-apis").checked = c.privacy.block_hardware_apis ?? true;
+      $("block-dev-perms").checked = c.privacy.block_device_permissions ?? true;
+      $("strict-tp").checked = c.privacy.strict_tracking_prevention ?? true;
       syncDnsUi();
       $("dl-dir-label").textContent = c.downloads.directory;
 
@@ -371,6 +391,10 @@
       cfg.privacy.fingerprint_protection = $("fp-protect").checked;
       cfg.privacy.do_not_track = $("gpc-dnt").checked;
       cfg.privacy.block_third_party_cookies = $("block-3p-cookies").checked;
+      cfg.privacy.strip_cross_origin_referrer = $("strip-referrer").checked;
+      cfg.privacy.block_hardware_apis = $("block-hw-apis").checked;
+      cfg.privacy.block_device_permissions = $("block-dev-perms").checked;
+      cfg.privacy.strict_tracking_prevention = $("strict-tp").checked;
 
       document.querySelectorAll("[data-sc]").forEach((inp) => {
         cfg.shortcuts[inp.dataset.sc] = inp.value.trim();

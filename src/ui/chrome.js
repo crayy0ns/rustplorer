@@ -1,5 +1,8 @@
 (() => {
   const send = (payload) => {
+    if (payload && (payload.cmd === "select_tab" || payload.cmd === "new_tab")) {
+      closeAllChromeOverlays();
+    }
     if (window.ipc && typeof window.ipc.postMessage === "function") {
       window.ipc.postMessage(JSON.stringify(payload));
     }
@@ -18,6 +21,7 @@
   let initialRenderDone = false;
   let lastActiveTabId = null;
   let lastTabRenderSig = "";
+  let lastTabLayout = null;
   let lastBookmarksSig = "";
   let lastExtensionsSig = "";
   let lastMaximizedState = null;
@@ -230,124 +234,191 @@
     }
   }
 
-  function createTabNode(tab, idx, isNew) {
-    const el = document.createElement("div");
-    el.className = "tab-item";
-    if (isNew) el.classList.add("tab-enter");
-    if (tab.id === state.active_tab_id) el.classList.add("active");
-    if (tab.is_pinned) el.classList.add("pinned");
-    if (tab.is_sleeping) el.classList.add("sleeping");
-    el.draggable = true;
-    el.tabIndex = 0;
-    el.setAttribute("role", "tab");
+  function updateTabNode(el, tab, idx) {
+    el._tabData = tab;
+    el.classList.toggle("active", tab.id === state.active_tab_id);
+    el.classList.toggle("pinned", !!tab.is_pinned);
+    el.classList.toggle("sleeping", !!tab.is_sleeping);
     el.setAttribute("aria-selected", tab.id === state.active_tab_id ? "true" : "false");
     el.dataset.tabId = tab.id;
     el.dataset.tabIndex = String(idx);
     el.title = tab.title || tab.url;
 
-    const iconWrap = document.createElement("div");
-    iconWrap.className = "tab-icon-wrap";
-    if (tab.is_loading && !tab.is_sleeping) {
-      const sp = document.createElement("div");
-      sp.className = "tab-spinner";
-      iconWrap.appendChild(sp);
-    } else if (tab.favicon) {
-      const img = document.createElement("img");
-      img.className = "tab-favicon";
-      img.src = tab.favicon;
-      img.onerror = () => {
-        iconWrap.innerHTML = SVG.globe;
-      };
-      iconWrap.appendChild(img);
-    } else {
-      iconWrap.innerHTML = tab.url.startsWith("about:") ? SVG.compass : SVG.globe;
+    let iconWrap = el.querySelector(":scope > .tab-icon-wrap");
+    if (!iconWrap) {
+      iconWrap = document.createElement("div");
+      iconWrap.className = "tab-icon-wrap";
+      el.prepend(iconWrap);
     }
-    el.appendChild(iconWrap);
-
-    if (!tab.is_pinned || state.tab_layout === "vertical") {
-      const title = document.createElement("span");
-      title.className = "tab-title";
-      title.textContent = tab.title || tab.url || "New Tab";
-      el.appendChild(title);
+    const isLoading = !!(tab.is_loading && !tab.is_sleeping);
+    const iconSig = isLoading
+      ? "loading"
+      : tab.favicon
+        ? `fav:${tab.favicon}`
+        : tab.url.startsWith("about:")
+          ? "about"
+          : "globe";
+    if (iconWrap.dataset.iconSig !== iconSig) {
+      iconWrap.dataset.iconSig = iconSig;
+      iconWrap.innerHTML = "";
+      if (isLoading) {
+        const sp = document.createElement("div");
+        sp.className = "tab-spinner";
+        iconWrap.appendChild(sp);
+      } else if (tab.favicon) {
+        const img = document.createElement("img");
+        img.className = "tab-favicon";
+        img.src = tab.favicon;
+        img.onerror = () => {
+          iconWrap.innerHTML = SVG.globe;
+        };
+        iconWrap.appendChild(img);
+      } else {
+        iconWrap.innerHTML = tab.url.startsWith("about:") ? SVG.compass : SVG.globe;
+      }
     }
 
-    if (state.split_tab_id && state.split_tab_id === tab.id) {
-      const sdot = document.createElement("span");
-      sdot.className = "tab-split-dot";
-      sdot.title = "Active in right Split View pane";
-      el.appendChild(sdot);
+    const showTitle = !tab.is_pinned || state.tab_layout === "vertical";
+    let titleEl = el.querySelector(":scope > .tab-title");
+    if (showTitle) {
+      if (!titleEl) {
+        titleEl = document.createElement("span");
+        titleEl.className = "tab-title";
+        iconWrap.after(titleEl);
+      }
+      const nextTitle = tab.title || tab.url || "New Tab";
+      if (titleEl.textContent !== nextTitle) titleEl.textContent = nextTitle;
+    } else if (titleEl) {
+      titleEl.remove();
     }
 
+    const showSplit = !!(state.split_tab_id && state.split_tab_id === tab.id);
+    let sdot = el.querySelector(":scope > .tab-split-dot");
+    if (showSplit) {
+      if (!sdot) {
+        sdot = document.createElement("span");
+        sdot.className = "tab-split-dot";
+        sdot.title = "Active in right Split View pane";
+        el.appendChild(sdot);
+      }
+    } else if (sdot) {
+      sdot.remove();
+    }
+
+    let sleepBadge = el.querySelector(':scope > [data-tab-role="sleep"]');
     if (tab.is_sleeping) {
-      const sl = document.createElement("span");
-      sl.className = "tab-badge-btn";
-      sl.innerHTML = SVG.moon;
-      sl.title = "Sleeping tab (click to wake)";
-      el.appendChild(sl);
+      if (!sleepBadge) {
+        sleepBadge = document.createElement("span");
+        sleepBadge.className = "tab-badge-btn";
+        sleepBadge.dataset.tabRole = "sleep";
+        sleepBadge.innerHTML = SVG.moon;
+        sleepBadge.title = "Sleeping tab (click to wake)";
+        el.appendChild(sleepBadge);
+      }
+    } else if (sleepBadge) {
+      sleepBadge.remove();
     }
 
+    let muteBtn = el.querySelector(':scope > [data-tab-role="mute"]');
     if (tab.is_audio_playing || tab.is_muted) {
-      const muteBtn = document.createElement("button");
+      if (!muteBtn) {
+        muteBtn = document.createElement("button");
+        muteBtn.dataset.tabRole = "mute";
+        muteBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          send({ cmd: "toggle_mute_tab", tab_id: el._tabData.id });
+        });
+        el.appendChild(muteBtn);
+      }
       muteBtn.className = "tab-badge-btn" + (tab.is_muted ? " muted" : "");
-      muteBtn.innerHTML = tab.is_muted ? SVG.volMute : SVG.volOn;
+      const mutedStr = String(!!tab.is_muted);
+      if (muteBtn.dataset.muted !== mutedStr) {
+        muteBtn.dataset.muted = mutedStr;
+        muteBtn.innerHTML = tab.is_muted ? SVG.volMute : SVG.volOn;
+      }
       muteBtn.title = tab.is_muted ? "Unmute tab" : "Mute tab";
-      muteBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        send({ cmd: "toggle_mute_tab", tab_id: tab.id });
-      });
-      el.appendChild(muteBtn);
+    } else if (muteBtn) {
+      muteBtn.remove();
     }
 
+    let closeBtn = el.querySelector(":scope > .tab-close");
     if (!tab.is_pinned) {
-      const closeBtn = document.createElement("button");
-      closeBtn.className = "tab-close";
-      closeBtn.textContent = "✕";
-      closeBtn.title = "Close Tab (Ctrl+W)";
-      closeBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        send({ cmd: "close_tab", tab_id: tab.id });
-      });
-      el.appendChild(closeBtn);
+      if (!closeBtn) {
+        closeBtn = document.createElement("button");
+        closeBtn.className = "tab-close";
+        closeBtn.textContent = "✕";
+        closeBtn.title = "Close Tab (Ctrl+W)";
+        closeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          send({ cmd: "close_tab", tab_id: el._tabData.id });
+        });
+        el.appendChild(closeBtn);
+      }
+    } else if (closeBtn) {
+      closeBtn.remove();
     }
 
     const grp = groupFor(tab.group_id);
-    if (grp) {
-      const bar = document.createElement("div");
-      bar.className = "tab-group-bar";
-      bar.style.background = sanitizeColor(grp.color);
-      el.appendChild(bar);
-    } else if (tab.group_id === "goon_corner") {
-      const bar = document.createElement("div");
-      bar.className = "tab-group-bar";
-      bar.style.background = "#c084fc";
-      el.appendChild(bar);
+    const barColor = grp
+      ? sanitizeColor(grp.color)
+      : tab.group_id === "goon_corner"
+        ? "#c084fc"
+        : "";
+    let bar = el.querySelector(":scope > .tab-group-bar");
+    if (barColor) {
+      if (!bar) {
+        bar = document.createElement("div");
+        bar.className = "tab-group-bar";
+        el.appendChild(bar);
+      }
+      if (bar.style.background !== barColor) bar.style.background = barColor;
+    } else if (bar) {
+      bar.remove();
     }
+  }
 
-    el.addEventListener("click", () => send({ cmd: "select_tab", tab_id: tab.id }));
+  function createTabNode(tab, idx, isNew) {
+    const el = document.createElement("div");
+    el.className = "tab-item" + (isNew ? " tab-enter" : "");
+    el.draggable = true;
+    el.tabIndex = 0;
+    el.setAttribute("role", "tab");
+    updateTabNode(el, tab, idx);
+
+    el.addEventListener("mousedown", (e) => {
+      if (e.button === 0 && !e.target.closest("button")) {
+        send({ cmd: "select_tab", tab_id: el._tabData.id });
+      } else if (e.button === 1) {
+        e.preventDefault();
+      }
+    });
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("button")) return;
+      if (e.detail === 0) {
+        send({ cmd: "select_tab", tab_id: el._tabData.id });
+      }
+    });
     el.addEventListener("keydown", (e) => {
       if (e.target !== el) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        send({ cmd: "select_tab", tab_id: tab.id });
+        send({ cmd: "select_tab", tab_id: el._tabData.id });
       }
-    });
-    el.addEventListener("mousedown", (e) => {
-      if (e.button === 1) e.preventDefault();
     });
     el.addEventListener("auxclick", (e) => {
       if (e.button === 1) {
         e.preventDefault();
         e.stopPropagation();
-        send({ cmd: "close_tab", tab_id: tab.id });
+        send({ cmd: "close_tab", tab_id: el._tabData.id });
       }
     });
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      openTabContextMenu(e.clientX, e.clientY, tab);
+      openTabContextMenu(e.clientX, e.clientY, el._tabData);
     });
 
     el.addEventListener("dragstart", (e) => {
-      dragTabId = tab.id;
+      dragTabId = el._tabData.id;
       e.dataTransfer.effectAllowed = "move";
     });
     el.addEventListener("dragover", (e) => {
@@ -362,8 +433,9 @@
     el.addEventListener("drop", (e) => {
       e.preventDefault();
       el.classList.remove("drag-over");
-      if (dragTabId && dragTabId !== tab.id) {
-        send({ cmd: "reorder_tab", tab_id: dragTabId, to_index: idx });
+      const targetIdx = Number(el.dataset.tabIndex);
+      if (dragTabId && dragTabId !== el._tabData.id && Number.isFinite(targetIdx)) {
+        send({ cmd: "reorder_tab", tab_id: dragTabId, to_index: targetIdx });
       }
       dragTabId = null;
     });
@@ -373,6 +445,18 @@
     });
 
     return el;
+  }
+
+  function reconcileChildren(container, desiredNodes) {
+    desiredNodes.forEach((node, i) => {
+      const cur = container.children[i];
+      if (cur !== node) {
+        container.insertBefore(node, cur || null);
+      }
+    });
+    while (container.children.length > desiredNodes.length) {
+      container.lastElementChild.remove();
+    }
   }
 
   function renderTabs() {
@@ -391,8 +475,12 @@
     const horiz = $("tabs-scroll-container");
     const vert = $("tabs-vertical-container");
     const prevScroll = horiz.scrollLeft;
-    horiz.innerHTML = "";
-    vert.innerHTML = "";
+
+    if (lastTabLayout !== state.tab_layout) {
+      horiz.innerHTML = "";
+      vert.innerHTML = "";
+      lastTabLayout = state.tab_layout;
+    }
 
     const nextKnown = new Set();
     const wsFilter = state.active_workspace;
@@ -406,14 +494,27 @@
       );
 
     if (state.tab_layout !== "vertical") {
+      const existing = new Map();
+      for (const child of Array.from(horiz.children)) {
+        if (child.dataset && child.dataset.tabId) existing.set(child.dataset.tabId, child);
+      }
+      const desired = [];
       let activeNode = null;
       visibleTabs.forEach(({ tab, idx }) => {
         const isNew = initialRenderDone && !knownTabIds.has(tab.id);
         nextKnown.add(tab.id);
-        const node = createTabNode(tab, idx, isNew);
+        let node = existing.get(tab.id);
+        if (node) {
+          updateTabNode(node, tab, idx);
+          existing.delete(tab.id);
+        } else {
+          node = createTabNode(tab, idx, isNew);
+        }
         if (tab.id === state.active_tab_id) activeNode = node;
-        horiz.appendChild(node);
+        desired.push(node);
       });
+      for (const stale of existing.values()) stale.remove();
+      reconcileChildren(horiz, desired);
       horiz.scrollLeft = prevScroll;
       if (activeNode && state.active_tab_id !== lastActiveTabId) {
         activeNode.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -421,6 +522,45 @@
       lastActiveTabId = state.active_tab_id;
       requestAnimationFrame(updateTabOverflowButtons);
     } else {
+      const existingTabs = new Map();
+      const existingHeaders = new Map();
+      for (const child of Array.from(vert.children)) {
+        if (child.dataset && child.dataset.tabId) {
+          existingTabs.set(child.dataset.tabId, child);
+        } else if (child.dataset && child.dataset.groupHeaderId) {
+          existingHeaders.set(child.dataset.groupHeaderId, child);
+        }
+      }
+
+      const getOrUpdateTab = (tab, idx) => {
+        const isNew = initialRenderDone && !knownTabIds.has(tab.id);
+        let node = existingTabs.get(tab.id);
+        if (node) {
+          updateTabNode(node, tab, idx);
+          existingTabs.delete(tab.id);
+        } else {
+          node = createTabNode(tab, idx, isNew);
+        }
+        return node;
+      };
+
+      const getOrUpdateHeader = (id, color, label) => {
+        let hdr = existingHeaders.get(id);
+        if (hdr) {
+          existingHeaders.delete(id);
+        } else {
+          hdr = document.createElement("div");
+          hdr.className = "vert-group-header";
+          hdr.dataset.groupHeaderId = id;
+        }
+        const sig = `${color}|${label}`;
+        if (hdr.dataset.hdrSig !== sig) {
+          hdr.dataset.hdrSig = sig;
+          hdr.innerHTML = `<span class="vert-group-dot" style="background:${color}"></span><span>${escapeHtml(label)}</span>`;
+        }
+        return hdr;
+      };
+
       const grouped = new Map();
       const ungrouped = [];
       visibleTabs.forEach(({ tab, idx }) => {
@@ -433,33 +573,24 @@
         }
       });
 
+      const desired = [];
       ungrouped.forEach(({ tab, idx }) => {
-        const isNew = initialRenderDone && !knownTabIds.has(tab.id);
-        vert.appendChild(createTabNode(tab, idx, isNew));
+        desired.push(getOrUpdateTab(tab, idx));
       });
       for (const grp of state.groups) {
         const items = grouped.get(grp.id);
         if (!items || items.length === 0) continue;
-        const hdr = document.createElement("div");
-        hdr.className = "vert-group-header";
-        hdr.innerHTML = `<span class="vert-group-dot" style="background:${sanitizeColor(grp.color)}"></span><span>${escapeHtml(grp.name)} (${items.length})</span>`;
-        vert.appendChild(hdr);
-        items.forEach(({ tab, idx }) => {
-          const isNew = initialRenderDone && !knownTabIds.has(tab.id);
-          vert.appendChild(createTabNode(tab, idx, isNew));
-        });
+        desired.push(getOrUpdateHeader(grp.id, sanitizeColor(grp.color), `${grp.name} (${items.length})`));
+        items.forEach(({ tab, idx }) => desired.push(getOrUpdateTab(tab, idx)));
       }
       const goonItems = grouped.get("goon_corner");
       if (goonItems && goonItems.length > 0) {
-        const hdr = document.createElement("div");
-        hdr.className = "vert-group-header";
-        hdr.innerHTML = `<span class="vert-group-dot" style="background:#c084fc"></span><span>Goon Corner (${goonItems.length})</span>`;
-        vert.appendChild(hdr);
-        goonItems.forEach(({ tab, idx }) => {
-          const isNew = initialRenderDone && !knownTabIds.has(tab.id);
-          vert.appendChild(createTabNode(tab, idx, isNew));
-        });
+        desired.push(getOrUpdateHeader("goon_corner", "#c084fc", `Goon Corner (${goonItems.length})`));
+        goonItems.forEach(({ tab, idx }) => desired.push(getOrUpdateTab(tab, idx)));
       }
+      for (const stale of existingTabs.values()) stale.remove();
+      for (const stale of existingHeaders.values()) stale.remove();
+      reconcileChildren(vert, desired);
     }
     knownTabIds = nextKnown;
     initialRenderDone = true;
@@ -710,6 +841,33 @@
       send({ cmd: "navigate", url: item.url });
     }
     $("omnibox-input").blur();
+  }
+
+  function closeAllChromeOverlays() {
+    acItems = [];
+    acSelected = -1;
+    dropdownHeight = 0;
+    rightOverlayWidth = 0;
+    modalOpen = false;
+    lastFocusedBeforeModal = null;
+    [
+      "omnibox-dropdown",
+      "quick-search",
+      "command-palette",
+      "bookmark-popover",
+      "clear-data-modal",
+      "groups-modal",
+      "app-menu",
+      "tab-context-menu",
+      "history-popup",
+      "workspace-menu",
+      "modal-backdrop",
+    ].forEach((id) => {
+      const el = $(id);
+      if (el) el.classList.add("hidden");
+    });
+    document.querySelectorAll(".modal-card").forEach((c) => c.classList.add("hidden"));
+    syncOverlay();
   }
 
   function closeOmniboxDropdown() {

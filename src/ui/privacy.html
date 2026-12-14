@@ -336,6 +336,34 @@
           <div class="setting-label"><strong>Clear History on Exit</strong><span>Sanitize browsing history when closing</span></div>
           <input id="tog-clear-exit" type="checkbox" />
         </div>
+        <div class="setting-row">
+          <div class="setting-label"><strong>Strip Cross-Origin Referrer</strong><span>Trim Referer header to origin on cross-site requests</span></div>
+          <input id="tog-referrer" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><strong>Block Hardware &amp; Sensor APIs</strong><span>Block Battery, USB, HID, Serial, Bluetooth, MIDI &amp; Gamepads</span></div>
+          <input id="tog-hw-apis" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><strong>Block Device Permissions</strong><span>Deny camera, mic, geolocation &amp; sensor prompts</span></div>
+          <input id="tog-dev-perms" type="checkbox" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><strong>Strict Tracking Prevention</strong><span>Block third-party trackers, beacons &amp; telemetry</span></div>
+          <input id="tog-strict-tp" type="checkbox" />
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3><span>Connection Privacy</span></h3>
+        <div id="conn-privacy-list"></div>
+      </div>
+
+      <div class="card">
+        <h3><span>Hardware Privacy</span></h3>
+        <div id="hw-privacy-list"></div>
       </div>
     </div>
 
@@ -350,6 +378,14 @@
         <h3><span>In-Page Live Self-Test</span></h3>
         <div id="selftest-list"></div>
       </div>
+    </div>
+
+    <div class="card">
+      <h3>
+        <span>Hardware &amp; API Self-Test</span>
+        <button id="btn-run-hw-selftest" class="btn">Run Hardware &amp; API Self-Test</button>
+      </h3>
+      <div id="hw-selftest-list"></div>
     </div>
   </div>
 
@@ -444,6 +480,10 @@
         $("tog-gpc").checked = p.do_not_track === true;
         $("tog-cookies").checked = p.block_third_party_cookies === true;
         $("tog-clear-exit").checked = p.clear_on_exit === true;
+        $("tog-referrer").checked = p.strip_cross_origin_referrer ?? true;
+        $("tog-hw-apis").checked = p.block_hardware_apis ?? true;
+        $("tog-dev-perms").checked = p.block_device_permissions ?? true;
+        $("tog-strict-tp").checked = p.strict_tracking_prevention ?? true;
       }
 
       function renderReport(report) {
@@ -534,6 +574,39 @@
           });
         }
 
+        const connList = $("conn-privacy-list");
+        const hwList = $("hw-privacy-list");
+        clearNode(connList);
+        clearNode(hwList);
+        const rpCfg = report.config || (cfg && cfg.privacy) || {};
+
+        const connChecks = Array.isArray(report.connection_privacy)
+          ? report.connection_privacy
+          : checks.filter((c) => /dns|https|webrtc|referrer|tracking|cookie|adblock|connection/i.test(String(c.id || c.label || "")));
+        if (connChecks.length > 0) {
+          connChecks.forEach((item) => {
+            connList.appendChild(buildCheckRow(item.label || item.id || "Connection", item.detail || "", item.status || "info", item.status || "info"));
+          });
+        } else {
+          connList.appendChild(buildCheckRow("Encrypted DNS", dnsMode === "doh" ? ("DoH: " + (dnsEndpoint || "Active")) : "System resolver", dnsMode === "doh" ? "pass" : "warn", dnsMode === "doh" ? "pass" : "warn"));
+          connList.appendChild(buildCheckRow("Cross-Origin Referrer", (rpCfg.strip_cross_origin_referrer ?? true) ? "Stripped to origin" : "Full referrer", (rpCfg.strip_cross_origin_referrer ?? true) ? "pass" : "warn", (rpCfg.strip_cross_origin_referrer ?? true) ? "pass" : "warn"));
+          connList.appendChild(buildCheckRow("Strict Tracking Prevention", (rpCfg.strict_tracking_prevention ?? true) ? "Enabled" : "Disabled", (rpCfg.strict_tracking_prevention ?? true) ? "pass" : "warn", (rpCfg.strict_tracking_prevention ?? true) ? "pass" : "warn"));
+          connList.appendChild(buildCheckRow("WebRTC IP Leak Guard", (rpCfg.block_webrtc_ip_leak ?? true) ? "Host candidates filtered" : "Unfiltered", (rpCfg.block_webrtc_ip_leak ?? true) ? "pass" : "warn", (rpCfg.block_webrtc_ip_leak ?? true) ? "pass" : "warn"));
+        }
+
+        const hwChecks = Array.isArray(report.hardware_privacy)
+          ? report.hardware_privacy
+          : checks.filter((c) => /hardware|fingerprint|device|permission|gpc|dnt|webgl|audio|canvas/i.test(String(c.id || c.label || "")));
+        if (hwChecks.length > 0) {
+          hwChecks.forEach((item) => {
+            hwList.appendChild(buildCheckRow(item.label || item.id || "Hardware", item.detail || "", item.status || "info", item.status || "info"));
+          });
+        } else {
+          hwList.appendChild(buildCheckRow("Block Hardware APIs", (rpCfg.block_hardware_apis ?? true) ? "Battery, USB, HID, Serial, BT, MIDI, Gamepads blocked" : "Exposed", (rpCfg.block_hardware_apis ?? true) ? "pass" : "warn", (rpCfg.block_hardware_apis ?? true) ? "pass" : "warn"));
+          hwList.appendChild(buildCheckRow("Block Device Permissions", (rpCfg.block_device_permissions ?? true) ? "Camera, Mic, Geolocation, Sensors denied" : "Prompting", (rpCfg.block_device_permissions ?? true) ? "pass" : "warn", (rpCfg.block_device_permissions ?? true) ? "pass" : "warn"));
+          hwList.appendChild(buildCheckRow("Anti-Fingerprinting", (rpCfg.fingerprint_protection ?? true) ? "Canvas, Audio, WebGL, Timing & Screen protected" : "Disabled", (rpCfg.fingerprint_protection ?? true) ? "pass" : "warn", (rpCfg.fingerprint_protection ?? true) ? "pass" : "warn"));
+        }
+
         if (report.config) {
           if (!cfg) cfg = { privacy: report.config };
           else cfg.privacy = report.config;
@@ -551,6 +624,10 @@
         cfg.privacy.do_not_track = $("tog-gpc").checked;
         cfg.privacy.block_third_party_cookies = $("tog-cookies").checked;
         cfg.privacy.clear_on_exit = $("tog-clear-exit").checked;
+        cfg.privacy.strip_cross_origin_referrer = $("tog-referrer").checked;
+        cfg.privacy.block_hardware_apis = $("tog-hw-apis").checked;
+        cfg.privacy.block_device_permissions = $("tog-dev-perms").checked;
+        cfg.privacy.strict_tracking_prevention = $("tog-strict-tp").checked;
 
         $("toggles-saved-badge").textContent = "Saving…";
         send({ cmd: "save_config", config: cfg });
@@ -747,10 +824,151 @@
         });
       }
 
+      async function runHardwareApiSelfTest() {
+        const list = $("hw-selftest-list");
+        const btn = $("btn-run-hw-selftest");
+        btn.disabled = true;
+        btn.textContent = "Running…";
+        clearNode(list);
+        list.appendChild(buildCheckRow("Running local API probes…", "Zero external network requests.", "Running", "info"));
+
+        const rows = [];
+
+        // 1. navigator.getBattery
+        try {
+          if (typeof navigator.getBattery !== "function") {
+            rows.push({ title: "navigator.getBattery", detail: "Not exposed on navigator", badge: "Protected", state: "pass" });
+          } else {
+            try {
+              await navigator.getBattery();
+              rows.push({ title: "navigator.getBattery", detail: "Resolved battery manager (exposed)", badge: "Exposed", state: "fail" });
+            } catch (err) {
+              const name = (err && err.name) || "Rejected";
+              rows.push({ title: "navigator.getBattery", detail: "Rejected with " + name, badge: "Blocked", state: "pass" });
+            }
+          }
+        } catch (_) {
+          rows.push({ title: "navigator.getBattery", detail: "Access threw error (blocked)", badge: "Blocked", state: "pass" });
+        }
+
+        // 2. usb, hid, serial, bluetooth
+        ["usb", "hid", "serial", "bluetooth"].forEach((prop) => {
+          let val;
+          try { val = navigator[prop]; } catch (_) { val = undefined; }
+          const blocked = val === undefined;
+          rows.push({
+            title: "navigator." + prop,
+            detail: blocked ? "Returns undefined" : "Object exposed",
+            badge: blocked ? "Blocked" : "Exposed",
+            state: blocked ? "pass" : "fail",
+          });
+        });
+
+        // 3. navigator.getGamepads
+        try {
+          const pads = typeof navigator.getGamepads === "function" ? Array.from(navigator.getGamepads() || []).filter(Boolean) : [];
+          rows.push({
+            title: "navigator.getGamepads",
+            detail: pads.length === 0 ? "Returns empty array []" : pads.length + " gamepad(s) exposed",
+            badge: pads.length === 0 ? "Protected" : "Exposed",
+            state: pads.length === 0 ? "pass" : "warn",
+          });
+        } catch (_) {
+          rows.push({ title: "navigator.getGamepads", detail: "Blocked", badge: "Blocked", state: "pass" });
+        }
+
+        // 4. navigator.mediaDevices.enumerateDevices
+        try {
+          if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== "function") {
+            rows.push({ title: "mediaDevices.enumerateDevices", detail: "Unavailable", badge: "Protected", state: "pass" });
+          } else {
+            const devs = await navigator.mediaDevices.enumerateDevices();
+            const count = Array.isArray(devs) ? devs.length : 0;
+            rows.push({
+              title: "mediaDevices.enumerateDevices",
+              detail: count === 0 ? "Returns 0 devices []" : count + " device(s) listed",
+              badge: count === 0 ? "Protected" : "Exposed",
+              state: count === 0 ? "pass" : "fail",
+            });
+          }
+        } catch (_) {
+          rows.push({ title: "mediaDevices.enumerateDevices", detail: "Rejected", badge: "Blocked", state: "pass" });
+        }
+
+        // 5. globalPrivacyControl & doNotTrack
+        const gpc = navigator.globalPrivacyControl;
+        const dnt = navigator.doNotTrack;
+        rows.push({
+          title: "globalPrivacyControl / doNotTrack",
+          detail: "globalPrivacyControl=" + String(gpc) + ", doNotTrack=" + String(dnt),
+          badge: (gpc === true && dnt === "1") ? "Active" : "Partial",
+          state: (gpc === true && dnt === "1") ? "pass" : "info",
+        });
+
+        // 6. hardwareConcurrency & deviceMemory
+        const hc = navigator.hardwareConcurrency;
+        const dm = navigator.deviceMemory;
+        const hwClamped = (typeof hc !== "number" || hc <= 4) && (typeof dm !== "number" || dm <= 4);
+        rows.push({
+          title: "hardwareConcurrency / deviceMemory",
+          detail: "hardwareConcurrency=" + String(hc) + ", deviceMemory=" + String(dm ?? "n/a"),
+          badge: hwClamped ? "Clamped" : "Unclamped",
+          state: hwClamped ? "pass" : "warn",
+        });
+
+        // 7. WebGL renderer
+        let webglDet = "WebGL unavailable";
+        let webglPass = true;
+        try {
+          const c = document.createElement("canvas");
+          const gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+          if (gl) {
+            const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+            if (dbg) {
+              const v = String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || "");
+              const r = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "");
+              webglDet = "Vendor=" + v + ", Renderer=" + r;
+              webglPass = v.includes("Generic") || r.includes("Generic");
+            } else {
+              webglDet = "WEBGL_debug_renderer_info hidden";
+              webglPass = true;
+            }
+          }
+        } catch (_) {}
+        rows.push({
+          title: "WebGL Renderer",
+          detail: webglDet,
+          badge: webglPass ? "Masked" : "Exposed",
+          state: webglPass ? "pass" : "warn",
+        });
+
+        // 8. performance.now() precision
+        let coarse = true;
+        let sampleStr = "n/a";
+        try {
+          const samples = [];
+          for (let i = 0; i < 64; i++) samples.push(performance.now());
+          sampleStr = samples[0].toFixed(3) + " ms";
+          coarse = samples.every((t) => Math.abs((t * 10) - Math.round(t * 10)) < 1e-6);
+        } catch (_) {}
+        rows.push({
+          title: "performance.now() Precision",
+          detail: "Sample=" + sampleStr + (coarse ? " (0.1ms coarsened)" : " (sub-0.1ms)"),
+          badge: coarse ? "Coarsened" : "High-Res",
+          state: coarse ? "pass" : "warn",
+        });
+
+        clearNode(list);
+        rows.forEach((r) => list.appendChild(buildCheckRow(r.title, r.detail, r.badge, r.state)));
+        btn.disabled = false;
+        btn.textContent = "Run Hardware & API Self-Test";
+      }
+
       $("dns-mode").addEventListener("change", syncDnsVisibility);
       $("dns-provider").addEventListener("change", syncDnsVisibility);
       $("btn-save-dns").addEventListener("click", saveDnsSettings);
       $("btn-run-check").addEventListener("click", triggerFullCheck);
+      $("btn-run-hw-selftest").addEventListener("click", runHardwareApiSelfTest);
       $("btn-open-settings").addEventListener("click", () => {
         send({ cmd: "new_tab", url: "about:settings", group_id: null, active: true });
       });
@@ -762,7 +980,11 @@
         "tog-fp",
         "tog-gpc",
         "tog-cookies",
-        "tog-clear-exit"
+        "tog-clear-exit",
+        "tog-referrer",
+        "tog-hw-apis",
+        "tog-dev-perms",
+        "tog-strict-tp"
       ].forEach((id) => {
         $(id).addEventListener("change", savePrivacyToggles);
       });
@@ -786,6 +1008,7 @@
       send({ cmd: "get_config" });
       send({ cmd: "get_privacy_report" });
       runInPageSelfTests();
+      runHardwareApiSelfTest();
     })();
   </script>
 </body>

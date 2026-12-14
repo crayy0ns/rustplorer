@@ -56,6 +56,50 @@
         .join("\r\n");
     };
 
+    const filterDesc = (desc) => {
+      if (!desc || !desc.sdp) return desc;
+      const filtered = filterSdpCandidates(desc.sdp);
+      if (filtered === desc.sdp) return desc;
+      try {
+        return new RTCSessionDescription({ type: desc.type, sdp: filtered });
+      } catch (_) {
+        return { type: desc.type, sdp: filtered };
+      }
+    };
+
+    const wrapSdpDescGetter = (proto, propName) => {
+      try {
+        const origDesc = Object.getOwnPropertyDescriptor(proto, propName);
+        if (origDesc && origDesc.get) {
+          Object.defineProperty(proto, propName, {
+            configurable: true,
+            get() {
+              return filterDesc(origDesc.get.call(this));
+            },
+          });
+        }
+      } catch (_) {}
+    };
+
+    const wrapSdpMethod = (proto, methodName) => {
+      try {
+        const orig = proto[methodName];
+        if (typeof orig !== "function") return;
+        proto[methodName] = function () {
+          const args = Array.from(arguments);
+          if (typeof args[0] === "function") {
+            const cb = args[0];
+            args[0] = (desc) => cb(filterDesc(desc));
+          }
+          const p = orig.apply(this, args);
+          if (p && typeof p.then === "function") {
+            return p.then((desc) => filterDesc(desc));
+          }
+          return p;
+        };
+      } catch (_) {}
+    };
+
     const wrapRtc = (ctorName) => {
       const OrigPC = window[ctorName];
       if (typeof OrigPC !== "function") return;
@@ -63,7 +107,6 @@
         const proto = OrigPC.prototype;
         const origAddEventListener = proto.addEventListener;
         const origOnIceDesc = Object.getOwnPropertyDescriptor(proto, "onicecandidate");
-        const origLocalDesc = Object.getOwnPropertyDescriptor(proto, "localDescription");
 
         proto.addEventListener = function (type, listener, options) {
           if (type === "icecandidate" && typeof listener === "function") {
@@ -96,22 +139,11 @@
           });
         }
 
-        if (origLocalDesc && origLocalDesc.get) {
-          Object.defineProperty(proto, "localDescription", {
-            configurable: true,
-            get() {
-              const desc = origLocalDesc.get.call(this);
-              if (!desc || !desc.sdp) return desc;
-              const filtered = filterSdpCandidates(desc.sdp);
-              if (filtered === desc.sdp) return desc;
-              try {
-                return new RTCSessionDescription({ type: desc.type, sdp: filtered });
-              } catch (_) {
-                return { type: desc.type, sdp: filtered };
-              }
-            },
-          });
-        }
+        wrapSdpDescGetter(proto, "localDescription");
+        wrapSdpDescGetter(proto, "pendingLocalDescription");
+        wrapSdpDescGetter(proto, "currentLocalDescription");
+        wrapSdpMethod(proto, "createOffer");
+        wrapSdpMethod(proto, "createAnswer");
       } catch (_) {}
     };
 
@@ -156,31 +188,136 @@
     } catch (_) {}
 
     try {
+      const createNoisyCanvasCopy = (canvas) => {
+        if (!canvas || canvas.width <= 0 || canvas.height <= 0 || canvas.width > 512 || canvas.height > 512) {
+          return null;
+        }
+        const tmp = document.createElement("canvas");
+        tmp.width = canvas.width;
+        tmp.height = canvas.height;
+        const tctx = tmp.getContext("2d");
+        const sctx = canvas.getContext("2d");
+        if (!tctx || !sctx) return null;
+        const img = CanvasRenderingContext2D.prototype.getImageData.call(
+          sctx,
+          0,
+          0,
+          canvas.width,
+          canvas.height
+        );
+        tctx.putImageData(img, 0, 0);
+        return tmp;
+      };
+
       const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
       HTMLCanvasElement.prototype.toDataURL = function () {
-        if (this.width > 0 && this.height > 0 && this.width <= 512 && this.height <= 512) {
-          try {
-            const tmp = document.createElement("canvas");
-            tmp.width = this.width;
-            tmp.height = this.height;
-            const tctx = tmp.getContext("2d");
-            const sctx = this.getContext("2d");
-            if (tctx && sctx) {
-              const img = CanvasRenderingContext2D.prototype.getImageData.call(
-                sctx,
-                0,
-                0,
-                this.width,
-                this.height
-              );
-              tctx.putImageData(img, 0, 0);
-              return origToDataURL.apply(tmp, arguments);
-            }
-          } catch (_) {}
-        }
+        try {
+          const tmp = createNoisyCanvasCopy(this);
+          if (tmp) return origToDataURL.apply(tmp, arguments);
+        } catch (_) {}
         return origToDataURL.apply(this, arguments);
       };
+
+      const origToBlob = HTMLCanvasElement.prototype.toBlob;
+      if (typeof origToBlob === "function") {
+        HTMLCanvasElement.prototype.toBlob = function () {
+          try {
+            const tmp = createNoisyCanvasCopy(this);
+            if (tmp) return origToBlob.apply(tmp, arguments);
+          } catch (_) {}
+          return origToBlob.apply(this, arguments);
+        };
+      }
     } catch (_) {}
+
+    try {
+      if (typeof OffscreenCanvas !== "undefined" && OffscreenCanvas.prototype.convertToBlob) {
+        const origConvertToBlob = OffscreenCanvas.prototype.convertToBlob;
+        OffscreenCanvas.prototype.convertToBlob = function () {
+          try {
+            if (this.width > 0 && this.height > 0 && this.width <= 512 && this.height <= 512) {
+              const sctx = this.getContext("2d");
+              if (sctx) {
+                const tmp = new OffscreenCanvas(this.width, this.height);
+                const tctx = tmp.getContext("2d");
+                if (tctx) {
+                  const img = sctx.getImageData(0, 0, this.width, this.height);
+                  applyCanvasNoise(img);
+                  tctx.putImageData(img, 0, 0);
+                  return origConvertToBlob.apply(tmp, arguments);
+                }
+              }
+            }
+          } catch (_) {}
+          return origConvertToBlob.apply(this, arguments);
+        };
+      }
+    } catch (_) {}
+
+    const noisedAudio = new WeakSet();
+    const audioNoiseAt = (idx) => {
+      const h = ((seed ^ Math.imul(idx + 1, 2654435761)) >>> 0);
+      return ((h & 1) ? 1 : -1) * 1e-7;
+    };
+
+    try {
+      if (typeof AudioBuffer !== "undefined" && AudioBuffer.prototype.getChannelData) {
+        const origGetChannelData = AudioBuffer.prototype.getChannelData;
+        AudioBuffer.prototype.getChannelData = function () {
+          const data = origGetChannelData.apply(this, arguments);
+          try {
+            if (data && data.length > 0 && !noisedAudio.has(data)) {
+              noisedAudio.add(data);
+              const step = Math.max(1, Math.floor(data.length / 64));
+              for (let i = 0; i < data.length; i += step) {
+                data[i] += audioNoiseAt(i);
+              }
+            }
+          } catch (_) {}
+          return data;
+        };
+      }
+    } catch (_) {}
+
+    try {
+      if (typeof AnalyserNode !== "undefined" && AnalyserNode.prototype.getFloatFrequencyData) {
+        const origGetFreq = AnalyserNode.prototype.getFloatFrequencyData;
+        AnalyserNode.prototype.getFloatFrequencyData = function (array) {
+          const res = origGetFreq.apply(this, arguments);
+          try {
+            if (array && array.length > 0 && !noisedAudio.has(array)) {
+              noisedAudio.add(array);
+              const step = Math.max(1, Math.floor(array.length / 32));
+              for (let i = 0; i < array.length; i += step) {
+                if (Number.isFinite(array[i])) array[i] += audioNoiseAt(i);
+              }
+            }
+          } catch (_) {}
+          return res;
+        };
+      }
+    } catch (_) {}
+
+    try {
+      if (typeof performance !== "undefined" && typeof performance.now === "function") {
+        const origNow = performance.now.bind(performance);
+        Object.defineProperty(performance, "now", {
+          value: () => Math.round(origNow() * 10) / 10,
+          configurable: true,
+        });
+      }
+    } catch (_) {}
+
+    for (const prop of ["colorDepth", "pixelDepth"]) {
+      try {
+        if (typeof screen !== "undefined" && typeof screen[prop] === "number" && screen[prop] > 24) {
+          Object.defineProperty(screen, prop, {
+            get: () => 24,
+            configurable: true,
+          });
+        }
+      } catch (_) {}
+    }
 
     const wrapWebGL = (Ctor) => {
       if (typeof Ctor !== "function") return;
@@ -211,6 +348,113 @@
       if (typeof origDM === "number" && origDM > 4) {
         Object.defineProperty(navigator, "deviceMemory", {
           get: () => 4,
+          configurable: true,
+        });
+      }
+    } catch (_) {}
+  }
+
+  if (window.__RP_HW_PRIVACY !== false || window.__RP_FP_PROTECT) {
+    try {
+      const genericConn = {
+        effectiveType: "4g",
+        rtt: 50,
+        downlink: 10,
+        saveData: false,
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      Object.defineProperty(navigator, "connection", {
+        get: () => genericConn,
+        configurable: true,
+      });
+    } catch (_) {}
+  }
+
+  if (window.__RP_HW_PRIVACY !== false) {
+    try {
+      const rejectNotAllowed = () => {
+        let err;
+        try {
+          err = new DOMException("Battery status access blocked", "NotAllowedError");
+        } catch (_) {
+          err = new Error("NotAllowedError");
+          err.name = "NotAllowedError";
+        }
+        return Promise.reject(err);
+      };
+      Object.defineProperty(navigator, "getBattery", {
+        value: rejectNotAllowed,
+        configurable: true,
+      });
+    } catch (_) {}
+
+    for (const prop of ["usb", "hid", "serial", "bluetooth", "nfc", "keyboard"]) {
+      try {
+        if (typeof Navigator !== "undefined" && Navigator.prototype && prop in Navigator.prototype) {
+          Object.defineProperty(Navigator.prototype, prop, {
+            get: () => undefined,
+            configurable: true,
+          });
+        }
+      } catch (_) {}
+      try {
+        if (prop in navigator) {
+          Object.defineProperty(navigator, prop, {
+            get: () => undefined,
+            configurable: true,
+          });
+        }
+      } catch (_) {}
+    }
+
+    try {
+      const rejectSecurity = () => {
+        let err;
+        try {
+          err = new DOMException("MIDI access blocked", "SecurityError");
+        } catch (_) {
+          err = new Error("SecurityError");
+          err.name = "SecurityError";
+        }
+        return Promise.reject(err);
+      };
+      Object.defineProperty(navigator, "requestMIDIAccess", {
+        value: rejectSecurity,
+        configurable: true,
+      });
+    } catch (_) {}
+
+    for (const fn of ["getGamepads", "webkitGetGamepads"]) {
+      try {
+        if (typeof navigator[fn] === "function" || fn in navigator) {
+          Object.defineProperty(navigator, fn, {
+            value: () => [],
+            configurable: true,
+          });
+        }
+      } catch (_) {}
+    }
+
+    try {
+      if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === "function") {
+        Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
+          value: () => Promise.resolve([]),
+          configurable: true,
+        });
+      }
+    } catch (_) {}
+
+    try {
+      if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === "function") {
+        const uad = navigator.userAgentData;
+        Object.defineProperty(uad, "getHighEntropyValues", {
+          value: () =>
+            Promise.resolve({
+              brands: Array.isArray(uad.brands) ? uad.brands.slice() : [],
+              mobile: !!uad.mobile,
+              platform: uad.platform || "",
+            }),
           configurable: true,
         });
       }
