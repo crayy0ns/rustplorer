@@ -752,6 +752,7 @@
             btn.appendChild(mono);
           }
           btn.addEventListener("click", () => {
+            closeOmniboxDropdown();
             if (ext.has_popup) {
               const r = btn.getBoundingClientRect();
               send({ cmd: "open_extension_popup", ext_id: ext.id, x: Math.round(r.left), y: Math.round(r.bottom + 4) });
@@ -784,6 +785,43 @@
       selected: acSelected,
     });
   }
+
+  window.__rpBlurOmnibox = () => {
+    if (omniboxBlurTimer) {
+      clearTimeout(omniboxBlurTimer);
+      omniboxBlurTimer = null;
+    }
+    omniboxFocused = false;
+    justFocused = false;
+    acItems = [];
+    acSelected = -1;
+    $("omnibox-dropdown").classList.add("hidden");
+    if (dropdownHeight !== 0) {
+      dropdownHeight = 0;
+      syncOverlay();
+    }
+    send({ cmd: "close_omnibox_popup" });
+    const input = $("omnibox-input");
+    if (input) input.blur();
+    renderToolbar();
+  };
+
+  window.__rpSetOmniboxText = (text) => {
+    if (omniboxBlurTimer) {
+      clearTimeout(omniboxBlurTimer);
+      omniboxBlurTimer = null;
+    }
+    const val = typeof text === "string" ? text : "";
+    const input = $("omnibox-input");
+    if (!input) return;
+    input.value = val;
+    omniboxFocused = true;
+    acSelected = -1;
+    input.focus();
+    justFocused = false;
+    input.setSelectionRange(val.length, val.length);
+    send({ cmd: "omnibox_query", query: val });
+  };
 
   function renderAutocomplete() {
     const dd = $("omnibox-dropdown");
@@ -1387,14 +1425,22 @@
     tabsScroll.scrollBy({ left: 200, behavior: "smooth" });
   });
 
-  $("btn-back").addEventListener("click", () => send({ cmd: "go_back" }));
-  $("btn-forward").addEventListener("click", () => send({ cmd: "go_forward" }));
+  $("btn-back").addEventListener("click", () => {
+    closeOmniboxDropdown();
+    send({ cmd: "go_back" });
+  });
+  $("btn-forward").addEventListener("click", () => {
+    closeOmniboxDropdown();
+    send({ cmd: "go_forward" });
+  });
   $("btn-back").addEventListener("contextmenu", (e) => {
     e.preventDefault();
+    closeOmniboxDropdown();
     openHistoryPopup($("btn-back"), false);
   });
   $("btn-forward").addEventListener("contextmenu", (e) => {
     e.preventDefault();
+    closeOmniboxDropdown();
     openHistoryPopup($("btn-forward"), true);
   });
 
@@ -1437,7 +1483,7 @@
       justFocused = false;
       closeOmniboxDropdown();
       renderToolbar();
-    }, 120);
+    }, 35);
   });
   omnibox.addEventListener("input", () => {
     acSelected = -1;
@@ -1487,15 +1533,20 @@
     send({ cmd: "new_tab", url: "about:downloads", group_id: null })
   );
   if ($("btn-addons")) {
-    $("btn-addons").addEventListener("click", () =>
-      send({ cmd: "new_tab", url: "about:addons", group_id: null, active: true })
-    );
+    $("btn-addons").addEventListener("click", () => {
+      closeOmniboxDropdown();
+      send({ cmd: "new_tab", url: "about:addons", group_id: null, active: true });
+    });
+  }
+  if ($("extensions-list")) {
+    $("extensions-list").addEventListener("click", () => closeOmniboxDropdown());
   }
   $("btn-tab-search").addEventListener("click", openTabSearchModal);
   $("btn-layout-toggle").addEventListener("click", () => send({ cmd: "toggle_tab_layout" }));
   $("btn-manage-groups").addEventListener("click", openGroupsModal);
   $("btn-workspace").addEventListener("click", (e) => {
     e.stopPropagation();
+    closeOmniboxDropdown();
     openWorkspaceMenu($("btn-workspace"));
   });
   $("btn-split-view").addEventListener("click", () => send({ cmd: "toggle_split_view", partner_tab_id: null }));
@@ -1604,6 +1655,7 @@
 
   $("btn-menu").addEventListener("click", (e) => {
     e.stopPropagation();
+    closeOmniboxDropdown();
     $("app-menu")?.classList.add("hidden");
     modalOpen = false;
     rightOverlayWidth = 0;
@@ -1827,6 +1879,27 @@
     }
   });
 
+  // Close omnibox popup immediately on any mousedown outside #omnibox-wrap
+  document.addEventListener("mousedown", (e) => {
+    if (!e.target.closest("#omnibox-wrap")) {
+      if (omniboxFocused || acItems.length > 0 || !$("omnibox-dropdown").classList.contains("hidden")) {
+        closeOmniboxDropdown();
+      }
+    }
+  });
+
+  window.addEventListener("blur", () => {
+    if (omniboxFocused || acItems.length > 0) {
+      window.__rpBlurOmnibox();
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      window.__rpBlurOmnibox();
+    }
+  });
+
   // Close menus on outside click
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#app-menu") && !e.target.closest("#btn-menu")) {
@@ -1898,7 +1971,7 @@
         renderToolbar();
         break;
       case "autocomplete_results":
-        if (omniboxFocused && msg.query === $("omnibox-input").value) {
+        if (document.hasFocus() && omniboxFocused && document.activeElement === $("omnibox-input") && msg.query === $("omnibox-input").value) {
           acItems = msg.items || [];
           renderAutocomplete();
         }
@@ -1954,7 +2027,7 @@
       const clampedSidebarW = Math.max(160, Math.min(state.sidebar_width || 240, Math.floor(window.innerWidth * 0.45)));
       $("tab-sidebar-vertical").style.width = `${clampedSidebarW}px`;
     }
-    positionOmniboxDropdown();
+    closeOmniboxDropdown();
     updateSplitDivider();
   });
   send({ cmd: "request_state_sync" });
