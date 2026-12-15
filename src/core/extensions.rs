@@ -1348,13 +1348,19 @@ function __rpPopupLooksBlank() {{
 
 function __rpMountFallbackPanel() {{
   if (document.getElementById('rp-ext-fallback')) return;
+  if (document.documentElement) {{
+    document.documentElement.style.background = '';
+  }}
   const light = !!__rpCtx.is_light_theme;
   const bg = light ? '#ffffff' : '#18181c';
   const surface = light ? '#f4f5f7' : '#212127';
+  const hoverSurface = light ? '#e9ebef' : '#2b2b33';
   const border = light ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.1)';
+  const hoverBorder = light ? 'rgba(0,0,0,0.2)' : 'rgba(255,255,255,0.22)';
   const fg = light ? '#111827' : '#f0f0f3';
   const muted = light ? '#4b5563' : '#9b9ba6';
   const accent = light ? '#2563eb' : '#5b8def';
+  const accentHover = light ? '#1d4ed8' : '#4a7de0';
   const warnBg = light ? 'rgba(217,119,6,0.12)' : 'rgba(245,158,11,0.14)';
   const warnFg = light ? '#b45309' : '#fbbf24';
 
@@ -1367,22 +1373,34 @@ function __rpMountFallbackPanel() {{
     : `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${{accent}}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.315 8.685a.98.98 0 0 1 .837-.276c.47.07.802.48.968.925a2.501 2.501 0 1 0 3.214-3.214c-.446-.166-.855-.497-.925-.968a.979.979 0 0 1 .276-.837l1.61-1.61a2.404 2.404 0 0 1 1.705-.707c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>`;
 
   const badgeLabel = String(__rpExt.compat_status || '').toLowerCase() === 'partial' ? 'Background API' : 'Control Panel';
-  const hostRow = __rpCtx.active_host ? `
+  const activeHost = String(__rpCtx.active_host || '').trim();
+  const hostRow = activeHost ? `
     <div style="background:${{surface}};border:1px solid ${{border}};border-radius:9px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
       <div style="min-width:0;">
-        <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${{__rpEsc(__rpCtx.active_host)}}</div>
+        <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${{__rpEsc(activeHost)}}</div>
         <div style="font-size:11.5px;color:${{muted}};">${{Number(__rpCtx.active_blocked_count || 0)}} blocked · Shield ${{__rpCtx.active_whitelisted ? 'Paused' : 'Active'}}</div>
       </div>
-      <button id="rp-fb-shield" style="background:${{accent}};color:#fff;border:none;border-radius:7px;padding:6px 10px;font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;">
+      <button id="rp-fb-shield" type="button" class="rp-fb-primary" style="background:${{accent}};color:#fff;border:none;border-radius:7px;padding:6px 10px;font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;">
         ${{__rpCtx.active_whitelisted ? 'Resume Shield' : 'Pause Shield'}}
       </button>
-    </div>` : '';
+    </div>` : `
+    <div style="background:${{surface}};border:1px solid ${{border}};border-radius:9px;padding:9px 11px;font-size:11.5px;color:${{muted}};">
+      No active website on this tab — per-site Privacy Shield controls appear when browsing a page.
+    </div>`;
 
   const optBtn = __rpExt.has_options
-    ? `<button id="rp-fb-options" style="background:${{accent}};color:#fff;border:none;border-radius:7px;padding:7px 10px;font-size:12px;font-weight:600;cursor:pointer;text-align:center;">Open Options / Dashboard</button>`
+    ? `<button id="rp-fb-options" type="button" class="rp-fb-primary" style="background:${{accent}};color:#fff;border:none;border-radius:7px;padding:7px 10px;font-size:12px;font-weight:600;cursor:pointer;text-align:center;">Open Options / Dashboard</button>`
     : '';
 
   root.innerHTML = `
+    <style>
+      #rp-ext-fallback button {{ transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease; }}
+      #rp-ext-fallback button:focus-visible {{ outline: 2px solid ${{accent}}; outline-offset: 1px; }}
+      #rp-ext-fallback .rp-fb-close:hover {{ background: ${{surface}} !important; color: ${{fg}} !important; border-color: ${{border}} !important; }}
+      #rp-ext-fallback .rp-fb-primary:hover {{ background: ${{accentHover}} !important; }}
+      #rp-ext-fallback .rp-fb-sec:hover {{ background: ${{hoverSurface}} !important; border-color: ${{hoverBorder}} !important; }}
+      #rp-ext-fallback .rp-fb-link:hover {{ color: ${{fg}} !important; }}
+    </style>
     <div style="display:flex;align-items:center;gap:10px;padding-bottom:8px;border-bottom:1px solid ${{border}};">
       <div style="width:34px;height:34px;border-radius:8px;background:${{surface}};border:1px solid ${{border}};display:flex;align-items:center;justify-content:center;flex-shrink:0;">${{iconHtml}}</div>
       <div style="min-width:0;flex:1;">
@@ -1392,6 +1410,9 @@ function __rpMountFallbackPanel() {{
         </div>
         <span style="display:inline-block;margin-top:2px;font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:999px;background:${{warnBg}};color:${{warnFg}};">${{badgeLabel}}</span>
       </div>
+      <button id="rp-fb-close" type="button" class="rp-fb-close" title="Close" aria-label="Close" style="width:26px;height:26px;border-radius:6px;border:1px solid transparent;background:transparent;color:${{muted}};display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;padding:0;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
     <div style="background:${{surface}};border:1px solid ${{border}};border-radius:9px;padding:9px 11px;font-size:11.5px;color:${{muted}};">
       ${{__rpEsc(__rpExt.compat_notes || 'This extension popup relies on Firefox background APIs.')}}
@@ -1401,16 +1422,19 @@ function __rpMountFallbackPanel() {{
     <div style="display:flex;flex-direction:column;gap:6px;margin-top:auto;">
       ${{optBtn}}
       <div style="display:flex;gap:6px;">
-        <button id="rp-fb-addons" style="flex:1;background:${{surface}};color:${{fg}};border:1px solid ${{border}};border-radius:7px;padding:7px 8px;font-size:12px;font-weight:600;cursor:pointer;">Manage Add-ons</button>
-        <button id="rp-fb-disable" style="flex:1;background:${{surface}};color:${{fg}};border:1px solid ${{border}};border-radius:7px;padding:7px 8px;font-size:12px;font-weight:600;cursor:pointer;">Disable</button>
+        <button id="rp-fb-addons" type="button" class="rp-fb-sec" style="flex:1;background:${{surface}};color:${{fg}};border:1px solid ${{border}};border-radius:7px;padding:7px 8px;font-size:12px;font-weight:600;cursor:pointer;">Manage Add-ons</button>
+        <button id="rp-fb-disable" type="button" class="rp-fb-sec" style="flex:1;background:${{surface}};color:${{fg}};border:1px solid ${{border}};border-radius:7px;padding:7px 8px;font-size:12px;font-weight:600;cursor:pointer;">Disable</button>
       </div>
-      <button id="rp-fb-raw" style="background:transparent;color:${{muted}};border:none;padding:4px;font-size:11px;cursor:pointer;text-decoration:underline;">Show Raw Popup</button>
+      <button id="rp-fb-raw" type="button" class="rp-fb-link" style="background:transparent;color:${{muted}};border:none;padding:4px;font-size:11px;cursor:pointer;text-decoration:underline;">Show Raw Popup</button>
     </div>
   `;
 
   (document.documentElement || document.body).appendChild(root);
+  document.getElementById('rp-fb-close')?.addEventListener('click', () => {{
+    __postCmd({{ cmd: 'close_app_menu' }});
+  }});
   document.getElementById('rp-fb-shield')?.addEventListener('click', () => {{
-    __postCmd({{ cmd: 'toggle_site_shield', host: __rpCtx.active_host }});
+    if (activeHost) __postCmd({{ cmd: 'toggle_site_shield', host: activeHost }});
   }});
   document.getElementById('rp-fb-options')?.addEventListener('click', () => {{
     __postCmd({{ cmd: 'open_extension_options', ext_id: __rpExt.id }});
