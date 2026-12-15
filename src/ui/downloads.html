@@ -6,18 +6,32 @@
   <link rel="stylesheet" href="about_pages.css" />
   <link rel="stylesheet" href="theme.css" />
   <style>
-    .progress-track { width: 100%; height: 6px; background: var(--bg-input); border-radius: 999px; margin-top: 6px; overflow: hidden; }
-    .progress-fill { height: 100%; background: var(--rp-accent); transition: width 0.15s ease; }
-    .status-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--bg-hover); color: var(--text-secondary); border: 1px solid var(--border-subtle); text-transform: capitalize; }
+    .progress-track { width: 100%; height: 6px; background: var(--bg-input); border-radius: 999px; margin-top: 8px; overflow: hidden; }
+    .progress-fill { height: 100%; background: var(--rp-accent); border-radius: 999px; transition: width 0.15s ease; }
+    .status-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--bg-input);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+      text-transform: capitalize;
+    }
   </style>
 </head>
 <body>
   <div class="page-shell">
     <div class="page-header">
-      <h1>⬇ Downloads</h1>
+      <h1>
+        <span class="rp-icon-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </span>
+        Downloads
+      </h1>
       <button id="btn-clear-dl" class="btn">Clear Download History</button>
     </div>
-    <div id="dl-list" class="card"></div>
+    <div id="dl-list" class="card flush"></div>
   </div>
 
   <script>
@@ -54,7 +68,17 @@
       const root = $("dl-list");
       root.innerHTML = "";
       if (!items || items.length === 0) {
-        root.innerHTML = `<div class="muted">No downloads yet.</div>`;
+        const empty = document.createElement("div");
+        empty.className = "rp-empty";
+        const t = document.createElement("div");
+        t.className = "rp-empty-title";
+        t.textContent = "No downloads yet";
+        const sub = document.createElement("div");
+        sub.className = "rp-empty-sub";
+        sub.textContent = "Files you download will appear here with progress and quick actions.";
+        empty.appendChild(t);
+        empty.appendChild(sub);
+        root.appendChild(empty);
         return;
       }
 
@@ -73,7 +97,7 @@
             ${d.status === "in_progress" ? `<button class="btn sm btn-cancel">Cancel</button>` : ""}
             ${d.status === "completed" ? `<button class="btn sm btn-open">Open File</button><button class="btn sm btn-folder">Show in Folder</button>` : ""}
             ${d.status === "failed" || d.status === "cancelled" ? `<button class="btn sm primary btn-retry">Retry</button>` : ""}
-            <button class="btn sm btn-del" title="Remove from history" aria-label="Remove download"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+            <button class="btn sm ghost btn-del" title="Remove from history" aria-label="Remove download"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
           </div>
         `;
         row.querySelector(".list-title").textContent = d.filename;
