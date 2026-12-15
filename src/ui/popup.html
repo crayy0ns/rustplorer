@@ -7,27 +7,27 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #222226;
-      --bg-hover: rgba(255, 255, 255, 0.08);
+      --bg: #1e1e23;
+      --bg-hover: rgba(255, 255, 255, 0.065);
       --border: rgba(255, 255, 255, 0.08);
-      --border-shell: rgba(255, 255, 255, 0.14);
-      --fg: #ececef;
-      --fg-muted: #7e7e88;
-      --scroll-thumb: rgba(255, 255, 255, 0.18);
+      --border-shell: rgba(255, 255, 255, 0.13);
+      --fg: #f0f0f3;
+      --fg-muted: #6c6c78;
+      --scroll-thumb: rgba(255, 255, 255, 0.16);
       --danger-bg: rgba(239, 68, 68, 0.14);
       --danger-fg: #f87171;
-      --accent: var(--rp-accent, #4c8bf5);
+      --accent: var(--rp-accent, #5b8def);
     }
     :root.theme-light, body.theme-light {
       color-scheme: light;
       --bg: #ffffff;
-      --bg-hover: rgba(0, 0, 0, 0.055);
-      --border: rgba(0, 0, 0, 0.08);
-      --border-shell: rgba(0, 0, 0, 0.15);
-      --fg: #18181b;
-      --fg-muted: #71717a;
-      --scroll-thumb: rgba(0, 0, 0, 0.2);
-      --danger-bg: rgba(220, 38, 38, 0.1);
+      --bg-hover: rgba(0, 0, 0, 0.05);
+      --border: rgba(0, 0, 0, 0.075);
+      --border-shell: rgba(0, 0, 0, 0.13);
+      --fg: #111827;
+      --fg-muted: #6b7280;
+      --scroll-thumb: rgba(0, 0, 0, 0.18);
+      --danger-bg: rgba(220, 38, 38, 0.09);
       --danger-fg: #dc2626;
       --accent: var(--rp-accent, #2563eb);
     }
@@ -35,13 +35,13 @@
       :root.theme-system, body.theme-system {
         color-scheme: light;
         --bg: #ffffff;
-        --bg-hover: rgba(0, 0, 0, 0.055);
-        --border: rgba(0, 0, 0, 0.08);
-        --border-shell: rgba(0, 0, 0, 0.15);
-        --fg: #18181b;
-        --fg-muted: #71717a;
-        --scroll-thumb: rgba(0, 0, 0, 0.2);
-        --danger-bg: rgba(220, 38, 38, 0.1);
+        --bg-hover: rgba(0, 0, 0, 0.05);
+        --border: rgba(0, 0, 0, 0.075);
+        --border-shell: rgba(0, 0, 0, 0.13);
+        --fg: #111827;
+        --fg-muted: #6b7280;
+        --scroll-thumb: rgba(0, 0, 0, 0.18);
+        --danger-bg: rgba(220, 38, 38, 0.09);
         --danger-fg: #dc2626;
         --accent: var(--rp-accent, #2563eb);
       }
@@ -56,9 +56,10 @@
       overflow-y: auto;
       background: var(--bg);
       color: var(--fg);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 12px;
+      font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      font-size: 12.5px;
       user-select: none;
+      -webkit-font-smoothing: antialiased;
       scrollbar-width: thin;
       scrollbar-color: var(--scroll-thumb) transparent;
     }
@@ -68,7 +69,8 @@
     .menu-shell {
       display: flex;
       flex-direction: column;
-      padding: 5px 6px;
+      padding: 6px;
+      gap: 1px;
       min-height: 100%;
       border: 1px solid var(--border-shell);
       background: var(--bg);
@@ -77,18 +79,18 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
       width: 100%;
-      padding: 4.5px 10px;
+      padding: 5.5px 10px;
       line-height: 16px;
       border: 0;
-      border-radius: 6px;
+      border-radius: 7px;
       background: transparent;
       color: inherit;
       font: inherit;
       text-align: left;
       cursor: pointer;
-      transition: background 0.1s ease;
+      transition: background 0.12s cubic-bezier(0.2, 0, 0, 1), color 0.12s ease;
     }
     .menu-item:hover, .menu-item:focus-visible {
       background: var(--bg-hover);
@@ -104,7 +106,7 @@
     .menu-left {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 9px;
       min-width: 0;
       flex: 1;
     }
@@ -124,11 +126,13 @@
       font-size: 11px;
       color: var(--fg-muted);
       flex-shrink: 0;
+      letter-spacing: 0.01em;
     }
     .menu-sep {
       height: 1px;
-      margin: 3px 6px;
+      margin: 4px 8px;
       background: var(--border);
+      flex-shrink: 0;
     }
   </style>
 </head>

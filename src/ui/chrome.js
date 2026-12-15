@@ -12,6 +12,8 @@
   let acItems = [];
   let acSelected = -1;
   let omniboxFocused = false;
+  let omniboxBlurTimer = null;
+  let justFocused = false;
   let findBarOpen = false;
   let modalOpen = false;
   let dropdownHeight = 0;
@@ -54,6 +56,7 @@
     volOn: `<svg class="svg-icon xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>`,
     volMute: `<svg class="svg-icon xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`,
     moon: `<svg class="svg-icon xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
+    closeXs: `<svg class="svg-icon xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
     winMax: `<rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.1"/>`,
     winRestore: `<rect x="1.5" y="3" width="5.5" height="5.5" fill="none" stroke="currentColor" stroke-width="1.1"/><polyline points="3,3 3,1.5 8.5,1.5 8.5,7 7,7" fill="none" stroke="currentColor" stroke-width="1.1"/>`,
   };
@@ -346,7 +349,7 @@
       if (!closeBtn) {
         closeBtn = document.createElement("button");
         closeBtn.className = "tab-close";
-        closeBtn.textContent = "✕";
+        closeBtn.innerHTML = SVG.closeXs;
         closeBtn.title = "Close Tab (Ctrl+W)";
         closeBtn.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -765,66 +768,34 @@
   }
 
   function positionOmniboxDropdown() {
-    const dd = $("omnibox-dropdown");
-    if (dd.classList.contains("hidden")) return;
-    const box = $("omnibox-wrap").getBoundingClientRect();
-    dd.style.left = `${Math.max(8, Math.round(box.left))}px`;
-    dd.style.width = `${Math.max(220, Math.round(box.width))}px`;
-    dd.style.right = "auto";
-    dd.style.top = `${Math.round(box.bottom + 4)}px`;
-    const rect = dd.getBoundingClientRect();
-    const isVert = state?.tab_layout === "vertical";
-    const compactHidden = !!state?.compact_mode && !state?.compact_reveal;
-    const baseTop = compactHidden ? 6 : (isVert ? 44 : 86) + (state?.show_bookmarks_bar ? 30 : 0) + (findBarOpen ? 42 : 0);
-    const needed = Math.max(0, Math.min(390, Math.ceil(rect.bottom + 8 - baseTop)));
-    if (dropdownHeight !== needed) {
-      dropdownHeight = needed;
+    $("omnibox-dropdown").classList.add("hidden");
+    if (dropdownHeight !== 0) {
+      dropdownHeight = 0;
       syncOverlay();
     }
+    if (!omniboxFocused || acItems.length === 0) return;
+    const box = $("omnibox-wrap").getBoundingClientRect();
+    send({
+      cmd: "update_omnibox_popup",
+      x: Math.round(box.left),
+      y: Math.round(box.bottom + 4),
+      width: Math.round(box.width),
+      items: acItems,
+      selected: acSelected,
+    });
   }
 
   function renderAutocomplete() {
     const dd = $("omnibox-dropdown");
+    dd.classList.add("hidden");
+    if (dropdownHeight !== 0) {
+      dropdownHeight = 0;
+      syncOverlay();
+    }
     if (!omniboxFocused || acItems.length === 0) {
-      dd.classList.add("hidden");
-      if (dropdownHeight !== 0) {
-        dropdownHeight = 0;
-        syncOverlay();
-      }
+      send({ cmd: "close_omnibox_popup" });
       return;
     }
-
-    dd.innerHTML = "";
-    acItems.forEach((item, i) => {
-      const row = document.createElement("div");
-      row.className = "ac-row" + (i === acSelected ? " selected" : "");
-      row.innerHTML = `
-        <span class="ac-kind ${escapeHtml(item.kind)}">${escapeHtml(item.kind.replace("_", " "))}</span>
-        <div class="ac-text">
-          <div class="ac-title">${escapeHtml(item.title)}</div>
-          <div class="ac-sub">${escapeHtml(item.subtitle)}</div>
-        </div>
-      `;
-      row.addEventListener("mousedown", (e) => {
-        if (e.button === 1) {
-          e.preventDefault();
-          if (item.kind !== "search_shortcut" && item.url) {
-            closeOmniboxDropdown();
-            send({ cmd: "new_tab", url: item.url, group_id: null, active: !!e.shiftKey });
-            $("omnibox-input").blur();
-          }
-          return;
-        }
-        if (e.button === 0) {
-          e.preventDefault();
-          pickAutocomplete(item);
-        }
-      });
-      dd.appendChild(row);
-    });
-    dd.classList.remove("hidden");
-    const selRow = dd.querySelector(".ac-row.selected");
-    if (selRow) selRow.scrollIntoView({ block: "nearest" });
     positionOmniboxDropdown();
   }
 
@@ -852,11 +823,13 @@
     lastFocusedBeforeModal = null;
     [
       "omnibox-dropdown",
-      "quick-search",
-      "command-palette",
-      "bookmark-popover",
-      "clear-data-modal",
-      "groups-modal",
+      "modal-tab-search",
+      "modal-command-palette",
+      "modal-bookmark",
+      "modal-clear-data",
+      "modal-groups",
+      "modal-shield",
+      "modal-ram",
       "app-menu",
       "tab-context-menu",
       "history-popup",
@@ -867,6 +840,7 @@
       if (el) el.classList.add("hidden");
     });
     document.querySelectorAll(".modal-card").forEach((c) => c.classList.add("hidden"));
+    send({ cmd: "close_omnibox_popup" });
     syncOverlay();
   }
 
@@ -878,6 +852,7 @@
       dropdownHeight = 0;
       syncOverlay();
     }
+    send({ cmd: "close_omnibox_popup" });
   }
 
   function closeAllMenus() {
@@ -1291,6 +1266,7 @@
     $("find-bar").classList.add("hidden");
     document.body.classList.remove("has-find-bar");
     updateSplitDivider();
+    syncOverlay();
     send({ cmd: "close_find_bar" });
   }
 
@@ -1438,13 +1414,27 @@
 
   const omnibox = $("omnibox-input");
   omnibox.addEventListener("focus", () => {
+    if (omniboxBlurTimer) {
+      clearTimeout(omniboxBlurTimer);
+      omniboxBlurTimer = null;
+    }
     omniboxFocused = true;
+    justFocused = true;
     omnibox.select();
     send({ cmd: "omnibox_query", query: omnibox.value });
   });
+  omnibox.addEventListener("mouseup", (e) => {
+    if (justFocused) {
+      justFocused = false;
+      e.preventDefault();
+    }
+  });
   omnibox.addEventListener("blur", () => {
-    setTimeout(() => {
+    if (omniboxBlurTimer) clearTimeout(omniboxBlurTimer);
+    omniboxBlurTimer = setTimeout(() => {
+      omniboxBlurTimer = null;
       omniboxFocused = false;
+      justFocused = false;
       closeOmniboxDropdown();
       renderToolbar();
     }, 120);
@@ -1471,11 +1461,16 @@
       if (acSelected >= 0 && acItems[acSelected]) {
         pickAutocomplete(acItems[acSelected]);
       } else {
+        const val = omnibox.value.trim();
+        if (!val) return;
         closeOmniboxDropdown();
         send({ cmd: "navigate", url: omnibox.value });
         omnibox.blur();
       }
     } else if (e.key === "Escape") {
+      e.preventDefault();
+      const tab = activeTab();
+      omnibox.value = !tab || tab.url === "about:newtab" ? "" : tab.url;
       closeOmniboxDropdown();
       omnibox.blur();
     }
@@ -1940,6 +1935,7 @@
         else if (msg.modal_id) openModal(msg.modal_id);
         break;
       case "focus_omnibox":
+        closeModals();
         $("omnibox-input").focus();
         $("omnibox-input").select();
         break;

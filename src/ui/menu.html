@@ -7,27 +7,29 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #222226;
-      --bg-hover: rgba(255, 255, 255, 0.08);
+      --bg: #1e1e23;
+      --bg-hover: rgba(255, 255, 255, 0.065);
       --border: rgba(255, 255, 255, 0.08);
-      --border-shell: rgba(255, 255, 255, 0.14);
-      --fg: #ececef;
-      --fg-muted: #7e7e88;
-      --scroll-thumb: rgba(255, 255, 255, 0.18);
+      --border-shell: rgba(255, 255, 255, 0.13);
+      --fg: #f0f0f3;
+      --fg-secondary: #a1a1aa;
+      --fg-muted: #6c6c78;
+      --scroll-thumb: rgba(255, 255, 255, 0.16);
       --danger-bg: rgba(239, 68, 68, 0.14);
       --danger-fg: #f87171;
-      --accent: var(--rp-accent, #4c8bf5);
+      --accent: var(--rp-accent, #5b8def);
     }
     :root.theme-light, body.theme-light {
       color-scheme: light;
       --bg: #ffffff;
-      --bg-hover: rgba(0, 0, 0, 0.055);
-      --border: rgba(0, 0, 0, 0.08);
-      --border-shell: rgba(0, 0, 0, 0.15);
-      --fg: #18181b;
-      --fg-muted: #71717a;
-      --scroll-thumb: rgba(0, 0, 0, 0.2);
-      --danger-bg: rgba(220, 38, 38, 0.1);
+      --bg-hover: rgba(0, 0, 0, 0.05);
+      --border: rgba(0, 0, 0, 0.075);
+      --border-shell: rgba(0, 0, 0, 0.13);
+      --fg: #111827;
+      --fg-secondary: #4b5563;
+      --fg-muted: #6b7280;
+      --scroll-thumb: rgba(0, 0, 0, 0.18);
+      --danger-bg: rgba(220, 38, 38, 0.09);
       --danger-fg: #dc2626;
       --accent: var(--rp-accent, #2563eb);
     }
@@ -35,13 +37,14 @@
       :root.theme-system, body.theme-system {
         color-scheme: light;
         --bg: #ffffff;
-        --bg-hover: rgba(0, 0, 0, 0.055);
-        --border: rgba(0, 0, 0, 0.08);
-        --border-shell: rgba(0, 0, 0, 0.15);
-        --fg: #18181b;
-        --fg-muted: #71717a;
-        --scroll-thumb: rgba(0, 0, 0, 0.2);
-        --danger-bg: rgba(220, 38, 38, 0.1);
+        --bg-hover: rgba(0, 0, 0, 0.05);
+        --border: rgba(0, 0, 0, 0.075);
+        --border-shell: rgba(0, 0, 0, 0.13);
+        --fg: #111827;
+        --fg-secondary: #4b5563;
+        --fg-muted: #6b7280;
+        --scroll-thumb: rgba(0, 0, 0, 0.18);
+        --danger-bg: rgba(220, 38, 38, 0.09);
         --danger-fg: #dc2626;
         --accent: var(--rp-accent, #2563eb);
       }
@@ -56,9 +59,10 @@
       overflow-y: auto;
       background: var(--bg);
       color: var(--fg);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 12px;
+      font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      font-size: 12.5px;
       user-select: none;
+      -webkit-font-smoothing: antialiased;
       scrollbar-width: thin;
       scrollbar-color: var(--scroll-thumb) transparent;
     }
@@ -68,7 +72,8 @@
     .menu-shell {
       display: flex;
       flex-direction: column;
-      padding: 5px 6px;
+      padding: 6px;
+      gap: 1px;
       min-height: 100%;
       border: 1px solid var(--border-shell);
       background: var(--bg);
@@ -77,20 +82,34 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
       width: 100%;
-      padding: 2.5px 10px;
-      line-height: 15px;
+      padding: 5.5px 10px;
+      line-height: 16px;
       border: 0;
-      border-radius: 6px;
+      border-radius: 7px;
       background: transparent;
       color: inherit;
       font: inherit;
       text-align: left;
       cursor: pointer;
-      transition: background 0.1s ease;
+      transition: background 0.12s cubic-bezier(0.2, 0, 0, 1), color 0.12s ease;
     }
-    .menu-item > span:first-child {
+    .menu-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      flex: 1;
+    }
+    .menu-icon {
+      width: 14px;
+      height: 14px;
+      color: var(--fg-secondary);
+      flex-shrink: 0;
+      transition: color 0.12s ease;
+    }
+    .menu-label {
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -100,6 +119,10 @@
       background: var(--bg-hover);
       outline: none;
     }
+    .menu-item:hover .menu-icon,
+    .menu-item:focus-visible .menu-icon {
+      color: var(--fg);
+    }
     .menu-item:focus-visible {
       box-shadow: inset 0 0 0 1.5px var(--accent);
     }
@@ -107,15 +130,21 @@
       font-size: 11px;
       color: var(--fg-muted);
       flex-shrink: 0;
+      letter-spacing: 0.01em;
     }
     .menu-item.danger:hover, .menu-item.danger:focus-visible {
       background: var(--danger-bg);
       color: var(--danger-fg);
     }
+    .menu-item.danger:hover .menu-icon,
+    .menu-item.danger:focus-visible .menu-icon {
+      color: var(--danger-fg);
+    }
     .menu-sep {
       height: 1px;
-      margin: 2px 6px;
+      margin: 4px 8px;
       background: var(--border);
+      flex-shrink: 0;
     }
   </style>
 </head>
@@ -133,38 +162,200 @@
     })();
   </script>
   <div class="menu-shell" id="menu-list" role="menu">
-    <button class="menu-item" data-menu="command_palette"><span>Command Palette</span><span class="k">Ctrl+K</span></button>
+    <button class="menu-item" data-menu="command_palette">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span class="menu-label">Command Palette</span>
+      </span>
+      <span class="k">Ctrl+K</span>
+    </button>
     <div class="menu-sep"></div>
-    <button class="menu-item" data-menu="new_tab"><span>New Tab</span><span class="k">Ctrl+T</span></button>
-    <button class="menu-item" data-menu="new_window"><span>New Window</span><span class="k">Ctrl+N</span></button>
-    <button class="menu-item" data-menu="new_private"><span>New Private Window</span><span class="k">Ctrl+Shift+P</span></button>
-    <button class="menu-item" data-menu="goon_corner"><span>Goon Corner</span><span class="k">Ctrl+Shift+G</span></button>
-    <button class="menu-item danger" data-menu="panic_mode"><span>Boss-Key Panic Mode</span><span class="k">F9</span></button>
+    <button class="menu-item" data-menu="new_tab">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span class="menu-label">New Tab</span>
+      </span>
+      <span class="k">Ctrl+T</span>
+    </button>
+    <button class="menu-item" data-menu="new_window">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+        <span class="menu-label">New Window</span>
+      </span>
+      <span class="k">Ctrl+N</span>
+    </button>
+    <button class="menu-item" data-menu="new_private">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span class="menu-label">New Private Window</span>
+      </span>
+      <span class="k">Ctrl+Shift+P</span>
+    </button>
+    <button class="menu-item" data-menu="goon_corner">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/><path d="M19 3v4"/><path d="M21 5h-4"/></svg>
+        <span class="menu-label">Goon Corner</span>
+      </span>
+      <span class="k">Ctrl+Shift+G</span>
+    </button>
+    <button class="menu-item danger" data-menu="panic_mode">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span class="menu-label">Boss-Key Panic Mode</span>
+      </span>
+      <span class="k">F9</span>
+    </button>
     <div class="menu-sep"></div>
-    <button class="menu-item" data-menu="split_view"><span>Toggle Split View</span><span class="k">Ctrl+Alt+S</span></button>
-    <button class="menu-item" data-menu="swap_split"><span>Swap Split Panes</span><span class="k"></span></button>
-    <button class="menu-item" data-menu="compact_mode"><span>Zen Compact Mode</span><span class="k">Ctrl+Shift+C</span></button>
-    <button class="menu-item" data-menu="force_dark"><span>Force Dark (This Site)</span><span class="k">Alt+Shift+D</span></button>
-    <button class="menu-item" data-menu="pip"><span>Picture-in-Picture</span><span class="k">Alt+P</span></button>
-    <button class="menu-item" data-menu="notes_panel"><span>Quick Notes Panel</span><span class="k">Alt+N</span></button>
+    <button class="menu-item" data-menu="split_view">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+        <span class="menu-label">Toggle Split View</span>
+      </span>
+      <span class="k">Ctrl+Alt+S</span>
+    </button>
+    <button class="menu-item" data-menu="swap_split">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+        <span class="menu-label">Swap Split Panes</span>
+      </span>
+      <span class="k"></span>
+    </button>
+    <button class="menu-item" data-menu="compact_mode">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="8" x2="21" y2="8"/></svg>
+        <span class="menu-label">Zen Compact Mode</span>
+      </span>
+      <span class="k">Ctrl+Shift+C</span>
+    </button>
+    <button class="menu-item" data-menu="force_dark">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+        <span class="menu-label">Force Dark (This Site)</span>
+      </span>
+      <span class="k">Alt+Shift+D</span>
+    </button>
+    <button class="menu-item" data-menu="pip">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="11" y="11" width="9" height="7" rx="1"/></svg>
+        <span class="menu-label">Picture-in-Picture</span>
+      </span>
+      <span class="k">Alt+P</span>
+    </button>
+    <button class="menu-item" data-menu="notes_panel">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        <span class="menu-label">Quick Notes Panel</span>
+      </span>
+      <span class="k">Alt+N</span>
+    </button>
     <div class="menu-sep"></div>
-    <button class="menu-item" data-menu="free_ram"><span>Free Background RAM</span><span class="k">Ctrl+Shift+M</span></button>
-    <button class="menu-item" data-menu="bookmarks"><span>Bookmarks Manager</span><span class="k">Ctrl+Shift+O</span></button>
-    <button class="menu-item" data-menu="toggle_bookmarks_bar"><span>Toggle Bookmarks Bar</span><span class="k">Ctrl+Shift+B</span></button>
-    <button class="menu-item" data-menu="history"><span>History</span><span class="k">Ctrl+H</span></button>
-    <button class="menu-item" data-menu="downloads"><span>Downloads</span><span class="k">Ctrl+J</span></button>
-    <button class="menu-item" data-menu="addons"><span>Add-ons &amp; Extensions</span><span class="k"></span></button>
+    <button class="menu-item" data-menu="free_ram">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        <span class="menu-label">Free Background RAM</span>
+      </span>
+      <span class="k">Ctrl+Shift+M</span>
+    </button>
+    <button class="menu-item" data-menu="bookmarks">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+        <span class="menu-label">Bookmarks Manager</span>
+      </span>
+      <span class="k">Ctrl+Shift+O</span>
+    </button>
+    <button class="menu-item" data-menu="toggle_bookmarks_bar">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
+        <span class="menu-label">Toggle Bookmarks Bar</span>
+      </span>
+      <span class="k">Ctrl+Shift+B</span>
+    </button>
+    <button class="menu-item" data-menu="history">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+        <span class="menu-label">History</span>
+      </span>
+      <span class="k">Ctrl+H</span>
+    </button>
+    <button class="menu-item" data-menu="downloads">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span class="menu-label">Downloads</span>
+      </span>
+      <span class="k">Ctrl+J</span>
+    </button>
+    <button class="menu-item" data-menu="addons">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.315 8.685a.98.98 0 0 1 .837-.276c.47.07.802.48.968.925a2.501 2.501 0 1 0 3.214-3.214c-.446-.166-.855-.497-.925-.968a.979.979 0 0 1 .276-.837l1.61-1.61a2.404 2.404 0 0 1 1.705-.707c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>
+        <span class="menu-label">Add-ons &amp; Extensions</span>
+      </span>
+      <span class="k"></span>
+    </button>
     <div class="menu-sep"></div>
-    <button class="menu-item" data-menu="screenshot_viewport"><span>Screenshot Viewport</span><span class="k">Ctrl+Shift+S</span></button>
-    <button class="menu-item" data-menu="screenshot_region"><span>Screenshot Region...</span><span class="k"></span></button>
-    <button class="menu-item" data-menu="find_in_page"><span>Find in Page</span><span class="k">Ctrl+F</span></button>
-    <button class="menu-item" data-menu="reader_mode"><span>Reader Mode</span><span class="k">Ctrl+Alt+R</span></button>
-    <button class="menu-item" data-menu="devtools"><span>Developer Tools</span><span class="k">F12</span></button>
+    <button class="menu-item" data-menu="screenshot_viewport">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        <span class="menu-label">Screenshot Viewport</span>
+      </span>
+      <span class="k">Ctrl+Shift+S</span>
+    </button>
+    <button class="menu-item" data-menu="screenshot_region">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>
+        <span class="menu-label">Screenshot Region...</span>
+      </span>
+      <span class="k"></span>
+    </button>
+    <button class="menu-item" data-menu="find_in_page">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span class="menu-label">Find in Page</span>
+      </span>
+      <span class="k">Ctrl+F</span>
+    </button>
+    <button class="menu-item" data-menu="reader_mode">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+        <span class="menu-label">Reader Mode</span>
+      </span>
+      <span class="k">Ctrl+Alt+R</span>
+    </button>
+    <button class="menu-item" data-menu="devtools">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        <span class="menu-label">Developer Tools</span>
+      </span>
+      <span class="k">F12</span>
+    </button>
     <div class="menu-sep"></div>
-    <button class="menu-item" data-menu="privacy_check"><span>Privacy Check &amp; DNS</span><span class="k"></span></button>
-    <button class="menu-item" data-menu="clear_data"><span>Clear Browsing Data...</span><span class="k"></span></button>
-    <button class="menu-item" data-menu="groups"><span>Tab Groups / Containers...</span><span class="k"></span></button>
-    <button class="menu-item" data-menu="settings"><span>Settings</span><span class="k">Ctrl+,</span></button>
+    <button class="menu-item" data-menu="privacy_check">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span class="menu-label">Privacy Check &amp; DNS</span>
+      </span>
+      <span class="k"></span>
+    </button>
+    <button class="menu-item" data-menu="clear_data">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        <span class="menu-label">Clear Browsing Data...</span>
+      </span>
+      <span class="k"></span>
+    </button>
+    <button class="menu-item" data-menu="groups">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span class="menu-label">Tab Groups / Containers...</span>
+      </span>
+      <span class="k"></span>
+    </button>
+    <button class="menu-item" data-menu="settings">
+      <span class="menu-left">
+        <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span class="menu-label">Settings</span>
+      </span>
+      <span class="k">Ctrl+,</span>
+    </button>
   </div>
   <script>
     function send(payload) {

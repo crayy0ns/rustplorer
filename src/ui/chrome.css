@@ -1,13 +1,13 @@
 :root {
   color-scheme: dark;
-  --rp-accent: #4c8bf5;
-  --bg-frame: #141416;
-  --bg-toolbar: #1d1d20;
+  --rp-accent: #5b8def;
+  --bg-frame: #111113;
+  --bg-toolbar: #19191d;
   --bg-tab-hover: rgba(255, 255, 255, 0.055);
-  --bg-tab-active: #2a2a2e;
-  --bg-input: #17171a;
-  --bg-surface: #212125;
-  --bg-popover: #222226;
+  --bg-tab-active: #232329;
+  --bg-input: #131317;
+  --bg-surface: #1e1e23;
+  --bg-popover: #1e1e23;
   --bg-pill: rgba(255, 255, 255, 0.05);
   --bg-control-hover: rgba(255, 255, 255, 0.12);
   --win-ctrl-hover: rgba(255, 255, 255, 0.08);
@@ -15,8 +15,8 @@
   --spinner-track: rgba(255, 255, 255, 0.2);
   --split-grip: rgba(255, 255, 255, 0.22);
   --kbd-bg: rgba(255, 255, 255, 0.06);
-  --corner-active-bg: rgba(76, 139, 245, 0.16);
-  --corner-active-border: rgba(76, 139, 245, 0.36);
+  --corner-active-bg: rgba(91, 141, 239, 0.16);
+  --corner-active-border: rgba(91, 141, 239, 0.36);
   --corner-active-fg: #93c5fd;
   --color-starred: #f59e0b;
   --color-secure: #34d399;
@@ -25,13 +25,13 @@
   --ac-open-fg: #34d399;
   --ac-bm-bg: rgba(245, 158, 11, 0.16);
   --ac-bm-fg: #fbbf24;
-  --text-primary: #ececef;
-  --text-secondary: #b4b4bc;
-  --text-muted: #7e7e88;
+  --text-primary: #f0f0f3;
+  --text-secondary: #a1a1aa;
+  --text-muted: #6c6c78;
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.14);
-  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
-  --shadow-tab: 0 1px 3px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --shadow-tab: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --private-bg: #25003e;
   --private-accent: #b86bff;
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
@@ -164,11 +164,11 @@
 body.theme-light {
   color-scheme: light;
   --rp-accent: #2563eb;
-  --bg-frame: #e8e9ec;
-  --bg-toolbar: #f5f6f8;
-  --bg-tab-hover: rgba(0, 0, 0, 0.055);
+  --bg-frame: #e5e7eb;
+  --bg-toolbar: #ffffff;
+  --bg-tab-hover: rgba(0, 0, 0, 0.05);
   --bg-tab-active: #ffffff;
-  --bg-input: #eceef2;
+  --bg-input: #f1f3f6;
   --bg-surface: #ffffff;
   --bg-popover: #ffffff;
   --bg-pill: rgba(0, 0, 0, 0.045);
@@ -188,13 +188,13 @@ body.theme-light {
   --ac-open-fg: #047857;
   --ac-bm-bg: rgba(217, 119, 6, 0.14);
   --ac-bm-fg: #b45309;
-  --text-primary: #18181b;
-  --text-secondary: #52525b;
-  --text-muted: #71717a;
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
   --border-subtle: rgba(0, 0, 0, 0.08);
-  --border-strong: rgba(0, 0, 0, 0.15);
+  --border-strong: rgba(0, 0, 0, 0.14);
   --shadow-lg: 0 12px 30px rgba(0, 0, 0, 0.12);
-  --shadow-tab: 0 1px 3px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --shadow-tab: 0 1px 3px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 
 @media (prefers-color-scheme: light) {
@@ -202,11 +202,11 @@ body.theme-light {
   body.theme-system {
     color-scheme: light;
     --rp-accent: #2563eb;
-    --bg-frame: #e8e9ec;
-    --bg-toolbar: #f5f6f8;
-    --bg-tab-hover: rgba(0, 0, 0, 0.055);
+    --bg-frame: #e5e7eb;
+    --bg-toolbar: #ffffff;
+    --bg-tab-hover: rgba(0, 0, 0, 0.05);
     --bg-tab-active: #ffffff;
-    --bg-input: #eceef2;
+    --bg-input: #f1f3f6;
     --bg-surface: #ffffff;
     --bg-popover: #ffffff;
     --bg-pill: rgba(0, 0, 0, 0.045);
@@ -226,13 +226,13 @@ body.theme-light {
     --ac-open-fg: #047857;
     --ac-bm-bg: rgba(217, 119, 6, 0.14);
     --ac-bm-fg: #b45309;
-    --text-primary: #18181b;
-    --text-secondary: #52525b;
-    --text-muted: #71717a;
+    --text-primary: #111827;
+    --text-secondary: #4b5563;
+    --text-muted: #6b7280;
     --border-subtle: rgba(0, 0, 0, 0.08);
-    --border-strong: rgba(0, 0, 0, 0.15);
+    --border-strong: rgba(0, 0, 0, 0.14);
     --shadow-lg: 0 12px 30px rgba(0, 0, 0, 0.12);
-    --shadow-tab: 0 1px 3px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+    --shadow-tab: 0 1px 3px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
   }
 }
 
@@ -360,12 +360,12 @@ body.is-maximized .win-resizer { display: none !important; }
 }
 
 .corner-icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 8px;
   border: 1px solid transparent;
-  background: var(--bg-pill);
-  color: var(--text-secondary);
+  background: transparent;
+  color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -373,7 +373,12 @@ body.is-maximized .win-resizer { display: none !important; }
   flex-shrink: 0;
   transition: background 0.16s var(--ease-out), border-color 0.16s var(--ease-out), color 0.16s var(--ease-out), transform 0.12s var(--ease-out);
 }
-.corner-icon-btn:hover, .corner-icon-btn.active {
+.corner-icon-btn:hover {
+  background: var(--bg-tab-hover);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+.corner-icon-btn.active {
   background: var(--corner-active-bg);
   border-color: var(--corner-active-border);
   color: var(--corner-active-fg);
@@ -694,23 +699,26 @@ body.is-maximized .win-resizer { display: none !important; }
 
 .omnibox-wrap {
   flex: 1;
-  min-width: 100px;
-  height: 34px;
+  min-width: 120px;
+  max-width: 760px;
+  margin: 0 auto;
+  height: 32px;
   background: var(--bg-input);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: 999px;
   display: flex;
   align-items: center;
-  padding: 0 6px;
-  gap: 5px;
+  padding: 0 7px;
+  gap: 4px;
   transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
 }
 .omnibox-wrap:hover {
   border-color: var(--border-strong);
 }
 .omnibox-wrap:focus-within {
-  border-color: var(--rp-accent);
-  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--rp-accent) 22%, transparent);
+  border-color: color-mix(in srgb, var(--rp-accent) 75%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--rp-accent) 18%, transparent);
+  background: var(--bg-toolbar);
 }
 .omnibox-input {
   flex: 1;
@@ -734,11 +742,25 @@ body.is-maximized .win-resizer { display: none !important; }
   color: var(--text-muted);
   cursor: pointer;
   padding: 0;
-  border-radius: 7px;
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   transition: background 0.14s var(--ease-out), color 0.14s var(--ease-out), transform 0.12s var(--ease-out);
+}
+#btn-copy-url {
+  width: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition: width 0.14s var(--ease-out), opacity 0.14s var(--ease-out), background 0.14s var(--ease-out), color 0.14s var(--ease-out);
+}
+.omnibox-wrap:hover #btn-copy-url,
+.omnibox-wrap:focus-within #btn-copy-url {
+  width: 26px;
+  opacity: 1;
+  pointer-events: auto;
 }
 .omnibox-icon-btn:hover { background: var(--bg-tab-hover); color: var(--text-primary); }
 .omnibox-icon-btn:active { transform: scale(0.88); }
@@ -752,11 +774,21 @@ body.is-maximized .win-resizer { display: none !important; }
   border: 1px solid var(--border-subtle);
   background: var(--bg-tab-hover);
   color: var(--text-secondary);
-  border-radius: 6px;
-  padding: 2px 7px;
+  border-radius: 999px;
+  padding: 2px 8px;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* Restrained Right Action Strip: hide secondary power buttons unless active */
+#btn-split-view:not(.active),
+#btn-force-dark:not(.active),
+#btn-notes:not(.active),
+#btn-tab-search:not(.active),
+#btn-ram-saver:not(.active) {
+  display: none;
 }
 
 /* Bookmarks Bar */
@@ -1068,11 +1100,11 @@ body.theme-light .btn:not(.primary):not(.danger):hover { filter: brightness(0.95
 /* Workspace / Space Switcher Pill */
 .workspace-pill {
   height: 28px;
-  padding: 0 9px;
+  padding: 0 8px;
   border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-pill);
-  color: var(--text-primary);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 600;
   display: inline-flex;
@@ -1080,11 +1112,12 @@ body.theme-light .btn:not(.primary):not(.danger):hover { filter: brightness(0.95
   gap: 6px;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.14s var(--ease-out), border-color 0.14s var(--ease-out), transform 0.12s var(--ease-out);
+  transition: background 0.14s var(--ease-out), border-color 0.14s var(--ease-out), color 0.14s var(--ease-out), transform 0.12s var(--ease-out);
 }
 .workspace-pill:hover {
   background: var(--bg-tab-hover);
-  border-color: var(--border-strong);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
 }
 .workspace-pill:active { transform: scale(0.95); }
 .ws-dot {
