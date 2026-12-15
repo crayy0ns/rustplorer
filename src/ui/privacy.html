@@ -111,6 +111,16 @@
     .restart-banner strong {
       color: #f59e0b;
     }
+    :root.theme-light .restart-banner strong,
+    body.theme-light .restart-banner strong {
+      color: #b45309;
+    }
+    @media (prefers-color-scheme: light) {
+      :root.theme-system .restart-banner strong,
+      body.theme-system .restart-banner strong {
+        color: #b45309;
+      }
+    }
     .card h3 {
       margin: 0 0 12px;
       font-size: 15.5px;
@@ -235,6 +245,16 @@
       color: #ef4444;
       font-size: 12px;
       margin-top: 6px;
+    }
+    :root.theme-light .error-text,
+    body.theme-light .error-text {
+      color: #dc2626;
+    }
+    @media (prefers-color-scheme: light) {
+      :root.theme-system .error-text,
+      body.theme-system .error-text {
+        color: #dc2626;
+      }
     }
   </style>
 </head>

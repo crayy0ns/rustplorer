@@ -485,13 +485,15 @@
           delBtn.setAttribute("aria-label", "Remove shortcut");
           delBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
 
+          const isLightTheme = document.body.classList.contains("theme-light") ||
+            (document.body.classList.contains("theme-system") && window.matchMedia("(prefers-color-scheme: light)").matches);
           const host = extractHost(s.url) || s.title || "rustplorer";
           const hue = domainHue(host);
           const monoEl = document.createElement("div");
           monoEl.className = "tile-monogram";
           monoEl.style.background = `hsla(${hue}, 52%, 52%, 0.14)`;
           monoEl.style.borderColor = `hsla(${hue}, 52%, 52%, 0.28)`;
-          monoEl.style.color = `hsl(${hue}, 65%, 64%)`;
+          monoEl.style.color = `hsl(${hue}, 65%, ${isLightTheme ? 38 : 64}%)`;
           monoEl.textContent = domainMonogram(s);
 
           const titleEl = document.createElement("div");

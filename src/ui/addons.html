@@ -190,6 +190,19 @@
         background: rgba(16, 185, 129, 0.1);
       }
     }
+    .amo-error-title {
+      color: #f87171;
+    }
+    :root.theme-light .amo-error-title,
+    body.theme-light .amo-error-title {
+      color: #dc2626;
+    }
+    @media (prefers-color-scheme: light) {
+      :root.theme-system .amo-error-title,
+      body.theme-system .amo-error-title {
+        color: #dc2626;
+      }
+    }
     .compat-note {
       font-size: 12.5px;
       color: var(--text-muted);
@@ -550,8 +563,7 @@
         const err = document.createElement("div");
         err.className = "rp-empty";
         const t = document.createElement("div");
-        t.className = "rp-empty-title";
-        t.style.color = "#f87171";
+        t.className = "rp-empty-title amo-error-title";
         t.textContent = `Search failed: ${error}`;
         err.appendChild(t);
         root.appendChild(err);
