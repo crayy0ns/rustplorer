@@ -1,7 +1,8 @@
 use crate::browser::events::AppEvent;
 use crate::browser::protocol::{protocol_to_display_about, resolve_about_to_protocol};
 use crate::browser::webview_host::{
-    build_chrome_webview, build_popup_webview, build_tab_webview, set_webview_low_memory,
+    build_chrome_webview, build_ext_popup_webview, build_omnibox_popup_webview,
+    build_popup_webview, build_tab_webview, build_tab_webview_with_init, set_webview_low_memory,
     ContextPool, NavPolicy,
 };
 use crate::config::{AppConfig, TabLayout, ThemeMode};
@@ -104,6 +105,8 @@ pub struct BrowserWindow {
     pub menu_popup: Option<(Window, WebView)>,
     pub menu_popup_opened_at: Option<std::time::Instant>,
     pub menu_popup_closed_by_blur_at: Option<std::time::Instant>,
+    pub omnibox_popup: Option<(Window, WebView)>,
+    pub omnibox_popup_ready: bool,
 }
 
 impl BrowserWindow {
@@ -203,6 +206,8 @@ impl BrowserWindow {
             menu_popup: None,
             menu_popup_opened_at: None,
             menu_popup_closed_by_blur_at: None,
+            omnibox_popup: None,
+            omnibox_popup_ready: false,
         })
     }
 
@@ -226,6 +231,7 @@ impl BrowserWindow {
 
     fn apply_fullscreen_state(&mut self, config: &AppConfig) {
         self.close_menu_popup();
+        self.hide_omnibox_popup();
         let active = self.browser_fullscreen || self.page_fullscreen;
         if self.is_fullscreen == active {
             return;
@@ -465,6 +471,30 @@ impl BrowserWindow {
         user_content_css: &str,
         proxy: EventLoopProxy<AppEvent>,
     ) -> Result<TabId> {
+        self.open_extension_tab_with_init(
+            url,
+            group_id,
+            make_active,
+            None,
+            config,
+            nav_policy,
+            user_content_css,
+            proxy,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_extension_tab_with_init(
+        &mut self,
+        url: String,
+        group_id: Option<String>,
+        make_active: bool,
+        extra_init_script: Option<&str>,
+        config: Arc<RwLock<AppConfig>>,
+        nav_policy: Arc<RwLock<NavPolicy>>,
+        user_content_css: &str,
+        proxy: EventLoopProxy<AppEvent>,
+    ) -> Result<TabId> {
         let display_url = protocol_to_display_about(&url);
         let tab_id = self.tabs.open_tab(display_url.clone(), group_id.clone(), make_active);
 
@@ -478,7 +508,7 @@ impl BrowserWindow {
         }
 
         let bounds = self.content_bounds(&cfg_snap);
-        let wv = build_tab_webview(
+        let wv = build_tab_webview_with_init(
             &self.window,
             self.id,
             &tab_id,
@@ -495,6 +525,7 @@ impl BrowserWindow {
             self.shortcut_map.clone(),
             self.has_dismissable_overlay.clone(),
             proxy.clone(),
+            extra_init_script,
         )?;
 
         let low_mem = !make_active || self.panic_active || self.is_minimized;
@@ -732,6 +763,7 @@ impl BrowserWindow {
         }
         self.is_minimized = minimized;
         if minimized {
+            self.hide_omnibox_popup();
             set_webview_low_memory(&self.chrome_webview, true);
             for (tid, wv) in &self.tab_webviews {
                 let st = self.tab_view_states.entry(tid.clone()).or_default();
@@ -816,6 +848,7 @@ impl BrowserWindow {
 
     pub fn toggle_panic_mode(&mut self, config: &AppConfig) {
         if !self.panic_active {
+            self.hide_omnibox_popup();
             self.panic_active = true;
             self.pre_panic_muted_ids.clear();
             for tab in &mut self.tabs.tabs {
@@ -1070,13 +1103,130 @@ impl BrowserWindow {
         for wv in self.tab_webviews.values() {
             let _ = wv.set_background_color(bg);
         }
+        if let Some((_, ref wv)) = self.omnibox_popup {
+            let popup_bg = if theme == ThemeMode::Light {
+                (255, 255, 255, 255)
+            } else {
+                (34, 34, 38, 255)
+            };
+            let _ = wv.set_background_color(popup_bg);
+        }
     }
 
     pub fn close_menu_popup(&mut self) {
+        self.hide_omnibox_popup();
         if let Some((w, _)) = self.menu_popup.take() {
             w.set_visible(false);
         }
         self.menu_popup_opened_at = None;
+    }
+
+    /// Shows or updates the non-focus-stealing floating omnibox autocomplete popup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_omnibox_popup(
+        &mut self,
+        lx: f64,
+        ly: f64,
+        width: f64,
+        items: &[crate::core::omnibox::AutocompleteItem],
+        selected: i32,
+        event_loop: &EventLoopWindowTarget<AppEvent>,
+        config: &Arc<RwLock<AppConfig>>,
+        user_chrome_css: &Arc<String>,
+        proxy: EventLoopProxy<AppEvent>,
+    ) {
+        if items.is_empty() {
+            self.hide_omnibox_popup();
+            return;
+        }
+
+        let scale = self.window.scale_factor();
+        let pos = self
+            .window
+            .inner_position()
+            .unwrap_or_else(|_| tao::dpi::PhysicalPosition::new(0, 0));
+        let inner = self.window.inner_size().to_logical::<f64>(scale);
+        let win_w = inner.width.max(320.0);
+        let win_h = inner.height.max(260.0);
+
+        let popup_w = width.clamp(240.0, (win_w - 16.0).max(240.0));
+        let max_h = (win_h - ly - 16.0).clamp(52.0, 380.0);
+        let popup_h = (12.0 + (items.len() as f64) * 42.0).clamp(52.0, max_h);
+        let clamped_x = lx.clamp(6.0, (win_w - popup_w - 6.0).max(6.0));
+        let clamped_y = ly.clamp(6.0, (win_h - popup_h - 6.0).max(6.0));
+
+        let x = pos.x + (clamped_x * scale).round() as i32;
+        let y = pos.y + (clamped_y * scale).round() as i32;
+        let pw = (popup_w * scale).round() as i32;
+        let ph = (popup_h * scale).round() as i32;
+
+        if self.omnibox_popup.is_none() {
+            let is_light_theme = {
+                let cfg = config.read().unwrap_or_else(|e| e.into_inner());
+                cfg.appearance.theme == ThemeMode::Light
+            };
+            let mut wb = WindowBuilder::new()
+                .with_title("Rustplorer Omnibox")
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_always_on_top(true)
+                .with_transparent(false)
+                .with_visible(false)
+                .with_inner_size(LogicalSize::new(popup_w, popup_h))
+                .with_position(tao::dpi::PhysicalPosition::new(x, y));
+
+            #[cfg(target_os = "windows")]
+            {
+                wb = wb
+                    .with_owner_window(self.window.hwnd())
+                    .with_undecorated_shadow(false)
+                    .with_skip_taskbar(true);
+            }
+
+            let popup_win = match wb.build(event_loop) {
+                Ok(w) => w,
+                Err(e) => {
+                    warn!("Failed to build omnibox popup window: {e}");
+                    return;
+                }
+            };
+            apply_omnibox_popup_win32_style(&popup_win, x, y, pw, ph, is_light_theme);
+
+            match build_omnibox_popup_webview(
+                &popup_win,
+                self.window.id(),
+                is_light_theme,
+                &mut self.ctx_pool,
+                config,
+                user_chrome_css,
+                proxy,
+            ) {
+                Ok(wv) => {
+                    self.omnibox_popup = Some((popup_win, wv));
+                    self.omnibox_popup_ready = true;
+                }
+                Err(e) => {
+                    warn!("Failed to build omnibox popup webview: {e}");
+                    return;
+                }
+            }
+        }
+
+        if let Some((ref popup_win, ref wv)) = self.omnibox_popup {
+            show_window_noactivate(popup_win, x, y, pw, ph);
+            let items_json = serde_json::to_string(items).unwrap_or_else(|_| "[]".into());
+            let js = format!(
+                "window.__RP_PENDING_AC={{items:{items_json},selected:{selected}}};window.__rpRenderAc&&window.__rpRenderAc({items_json},{selected});"
+            );
+            let _ = wv.evaluate_script(&js);
+        }
+    }
+
+    /// Hides the floating omnibox autocomplete popup without destroying its WebView.
+    pub fn hide_omnibox_popup(&mut self) {
+        if let Some((ref w, _)) = self.omnibox_popup {
+            w.set_visible(false);
+        }
     }
 
     pub fn close_menu_popup_from_blur(&mut self) {
@@ -1126,7 +1276,7 @@ impl BrowserWindow {
         };
 
         let popup_w = 278.0;
-        let popup_h = 620.0_f64.min((win_h - top_bar_h - 12.0).max(260.0));
+        let popup_h = 680.0_f64.min((win_h - top_bar_h - 12.0).max(260.0));
         let lx = win_w - popup_w - 8.0;
         let ly = top_bar_h;
 
@@ -1207,6 +1357,36 @@ impl BrowserWindow {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn open_ext_popup_window(
+        &mut self,
+        ext_id: &str,
+        title: &str,
+        url: &str,
+        init_script: String,
+        lx: f64,
+        ly: f64,
+        event_loop: &EventLoopWindowTarget<AppEvent>,
+        config: &Arc<RwLock<AppConfig>>,
+        user_chrome_css: &Arc<String>,
+        proxy: EventLoopProxy<AppEvent>,
+    ) {
+        self.spawn_popup_window_inner(
+            event_loop,
+            title,
+            lx,
+            ly,
+            360.0,
+            480.0,
+            url,
+            Some(init_script),
+            Some(ext_id),
+            config,
+            user_chrome_css,
+            proxy,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn spawn_popup_window(
         &mut self,
         event_loop: &EventLoopWindowTarget<AppEvent>,
@@ -1217,6 +1397,38 @@ impl BrowserWindow {
         height: f64,
         url: &str,
         init_script: Option<String>,
+        config: &Arc<RwLock<AppConfig>>,
+        user_chrome_css: &Arc<String>,
+        proxy: EventLoopProxy<AppEvent>,
+    ) {
+        self.spawn_popup_window_inner(
+            event_loop,
+            title,
+            lx,
+            ly,
+            width,
+            height,
+            url,
+            init_script,
+            None,
+            config,
+            user_chrome_css,
+            proxy,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_popup_window_inner(
+        &mut self,
+        event_loop: &EventLoopWindowTarget<AppEvent>,
+        title: &str,
+        lx: f64,
+        ly: f64,
+        width: f64,
+        height: f64,
+        url: &str,
+        init_script: Option<String>,
+        ext_id: Option<&str>,
         config: &Arc<RwLock<AppConfig>>,
         user_chrome_css: &Arc<String>,
         proxy: EventLoopProxy<AppEvent>,
@@ -1280,17 +1492,33 @@ impl BrowserWindow {
         );
 
         let parent_wid = self.window.id();
-        match build_popup_webview(
-            &popup_win,
-            parent_wid,
-            url,
-            init_script,
-            is_light_theme,
-            &mut self.ctx_pool,
-            config,
-            user_chrome_css,
-            proxy,
-        ) {
+        let wv_res = if let Some(eid) = ext_id {
+            build_ext_popup_webview(
+                &popup_win,
+                parent_wid,
+                eid,
+                url,
+                init_script,
+                is_light_theme,
+                &mut self.ctx_pool,
+                config,
+                user_chrome_css,
+                proxy,
+            )
+        } else {
+            build_popup_webview(
+                &popup_win,
+                parent_wid,
+                url,
+                init_script,
+                is_light_theme,
+                &mut self.ctx_pool,
+                config,
+                user_chrome_css,
+                proxy,
+            )
+        };
+        match wv_res {
             Ok(wv) => {
                 // Keep popup hidden until PopupReady fires on PageLoadEvent::Finished to prevent black flash
                 self.menu_popup = Some((popup_win, wv));
@@ -1409,6 +1637,156 @@ fn apply_popup_win32_style(window: &Window, x: i32, y: i32, w: i32, h: i32, is_l
 
 #[cfg(not(target_os = "windows"))]
 fn apply_popup_win32_style(_window: &Window, _x: i32, _y: i32, _w: i32, _h: i32, _is_light: bool) {}
+
+#[cfg(target_os = "windows")]
+fn apply_omnibox_popup_win32_style(
+    window: &Window,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    is_light: bool,
+) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+        fn SetWindowLongW(hwnd: isize, index: i32, new_long: i32) -> i32;
+        fn SetWindowPos(
+            hwnd: isize,
+            insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_CAPTION: i32 = 0x00C0_0000;
+    const WS_THICKFRAME: i32 = 0x0004_0000;
+    const WS_BORDER: i32 = 0x0080_0000;
+    const WS_SYSMENU: i32 = 0x0008_0000;
+    const WS_MINIMIZEBOX: i32 = 0x0002_0000;
+    const WS_MAXIMIZEBOX: i32 = 0x0001_0000;
+    const WS_POPUP: i32 = i32::MIN;
+    const WS_EX_WINDOWEDGE: i32 = 0x0000_0100;
+    const WS_EX_DLGMODALFRAME: i32 = 0x0000_0001;
+    const WS_EX_CLIENTEDGE: i32 = 0x0000_0200;
+    const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
+    const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    let hwnd = window.hwnd();
+    let dark: i32 = if is_light { 0 } else { 1 };
+    let round: i32 = 2;
+    let border_color: u32 = if is_light { 0x00d8_d4d4 } else { 0x0036_2a2a };
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        let next_style = (style
+            & !(WS_CAPTION
+                | WS_THICKFRAME
+                | WS_BORDER
+                | WS_SYSMENU
+                | WS_MINIMIZEBOX
+                | WS_MAXIMIZEBOX))
+            | WS_POPUP;
+        SetWindowLongW(hwnd, GWL_STYLE, next_style);
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let next_ex = (ex & !(WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE))
+            | WS_EX_TOOLWINDOW
+            | WS_EX_NOACTIVATE;
+        SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex);
+        SetWindowPos(
+            hwnd,
+            0,
+            x,
+            y,
+            w,
+            h,
+            SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            20,
+            (&dark as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            33,
+            (&round as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            34,
+            (&border_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_omnibox_popup_win32_style(
+    _window: &Window,
+    _x: i32,
+    _y: i32,
+    _w: i32,
+    _h: i32,
+    _is_light: bool,
+) {
+}
+
+#[cfg(target_os = "windows")]
+fn show_window_noactivate(window: &Window, x: i32, y: i32, w: i32, h: i32) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: isize,
+            insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    unsafe {
+        SetWindowPos(
+            window.hwnd(),
+            0,
+            x,
+            y,
+            w.max(1),
+            h.max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_window_noactivate(window: &Window, x: i32, y: i32, w: i32, h: i32) {
+    window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
+    window.set_inner_size(tao::dpi::PhysicalSize::new(
+        w.max(1) as u32,
+        h.max(1) as u32,
+    ));
+    window.set_visible(true);
+}
 
 #[cfg(target_os = "windows")]
 fn apply_win11_dark_mode(window: &Window) {
