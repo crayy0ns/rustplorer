@@ -6,34 +6,83 @@
   <link rel="stylesheet" href="about_pages.css" />
   <link rel="stylesheet" href="theme.css" />
   <style>
-    .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--border-subtle); flex-wrap: wrap; }
-    .setting-row:last-child { border-bottom: none; }
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border-subtle);
+      flex-wrap: wrap;
+    }
+    .setting-row:last-child { border-bottom: none; padding-bottom: 2px; }
+    .setting-row:first-of-type { padding-top: 4px; }
     .setting-label { flex: 1; min-width: 200px; }
-    .setting-label strong { display: block; }
-    .setting-label span { font-size: 12px; color: var(--text-muted); }
-    input[type="checkbox"] { accent-color: var(--rp-accent); width: 17px; height: 17px; cursor: pointer; }
-    input[type="color"] { width: 44px; height: 32px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-input); padding: 2px; cursor: pointer; }
-    .shortcut-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
-    .shortcut-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--bg-input); padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-subtle); }
+    .setting-label strong {
+      display: block;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .setting-label span {
+      display: block;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    input[type="color"] {
+      width: 36px;
+      height: 30px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      background: var(--bg-input);
+      padding: 2px;
+      cursor: pointer;
+    }
+    .shortcut-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+      gap: 10px;
+    }
+    .shortcut-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-input);
+      padding: 8px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border-subtle);
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
     .shortcut-item input { width: 130px; }
     .accent-picker-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .accent-swatch {
-      width: 24px; height: 24px; border-radius: 999px; border: 2px solid transparent;
-      cursor: pointer; padding: 0; transition: transform 0.12s cubic-bezier(0.2, 0, 0, 1), border-color 0.12s ease;
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      border: 2px solid transparent;
+      cursor: pointer;
+      padding: 0;
+      transition: transform 0.12s cubic-bezier(0.2, 0, 0, 1), border-color 0.12s ease;
     }
     .accent-swatch:hover { transform: scale(1.1); }
     .accent-swatch.active { border-color: var(--text-primary); box-shadow: 0 0 0 2px var(--bg-card); }
-    .page-title-icon { display: inline-flex; align-items: center; gap: 10px; }
-    .page-title-icon svg { width: 22px; height: 22px; color: var(--text-secondary); flex-shrink: 0; }
   </style>
 </head>
 <body>
   <div class="page-shell">
     <div class="page-header">
-      <h1 class="page-title-icon">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        Settings <span class="muted" style="font-size:13px;font-weight:500;">(Synced with config.toml)</span>
-      </h1>
+      <div>
+        <h1>
+          <span class="rp-icon-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </span>
+          Settings
+        </h1>
+        <p class="page-subtitle">Synced with config.toml</p>
+      </div>
       <button id="btn-save" class="btn primary">Save Settings</button>
     </div>
 
@@ -45,7 +94,7 @@
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Restore Previous Session</strong><span>Reopen tabs and pinned tabs on startup</span></div>
-        <input id="restore-session" type="checkbox" />
+        <label class="rp-switch"><input id="restore-session" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>New Tab Wallpaper URL</strong><span>Optional background image URL for about:newtab</span></div>
@@ -66,7 +115,7 @@
       <div class="setting-row">
         <div class="setting-label"><strong>Accent Color</strong><span>Primary highlight color for Rustplorer UI</span></div>
         <div class="accent-picker-row">
-          <button type="button" class="accent-swatch" data-accent="#4c8bf5" style="background:#4c8bf5" title="Steel Blue (#4c8bf5)" aria-label="Steel Blue"></button>
+          <button type="button" class="accent-swatch" data-accent="#5b8def" style="background:#5b8def" title="Obsidian Blue (#5b8def)" aria-label="Obsidian Blue"></button>
           <button type="button" class="accent-swatch" data-accent="#6b7fd7" style="background:#6b7fd7" title="Slate Indigo (#6b7fd7)" aria-label="Slate Indigo"></button>
           <button type="button" class="accent-swatch" data-accent="#3d9970" style="background:#3d9970" title="Sage (#3d9970)" aria-label="Sage"></button>
           <button type="button" class="accent-swatch" data-accent="#c78b3b" style="background:#c78b3b" title="Amber (#c78b3b)" aria-label="Amber"></button>
@@ -84,11 +133,11 @@
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Show Bookmarks Toolbar</strong><span>Toggle with Ctrl+Shift+B</span></div>
-        <input id="show-bm-bar" type="checkbox" />
+        <label class="rp-switch"><input id="show-bm-bar" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Enable Tab Sleeping</strong><span>Hibernate inactive background tabs to save RAM</span></div>
-        <input id="sleep-enabled" type="checkbox" />
+        <label class="rp-switch"><input id="sleep-enabled" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Sleep Timeout (minutes)</strong><span>Minutes before inactive tabs unload</span></div>
@@ -100,19 +149,19 @@
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Lazy Restore Pinned Tabs</strong><span>Wake pinned tabs on click at startup to save RAM</span></div>
-        <input id="lazy-restore-pinned" type="checkbox" />
+        <label class="rp-switch"><input id="lazy-restore-pinned" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Block Background Autoplay</strong><span>Require user click before media autoplays</span></div>
-        <input id="block-autoplay" type="checkbox" />
+        <label class="rp-switch"><input id="block-autoplay" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Lazy Background Tabs</strong><span>Load opened background tabs only when focused</span></div>
-        <input id="lazy-background-tabs" type="checkbox" />
+        <label class="rp-switch"><input id="lazy-background-tabs" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Aggressive RAM Trim</strong><span>Automatically trim working set when minimizing or sleeping tabs</span></div>
-        <input id="aggressive-ram-trim" type="checkbox" />
+        <label class="rp-switch"><input id="aggressive-ram-trim" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
     </div>
 
@@ -120,7 +169,7 @@
       <h3>Goon Corner &amp; Boss-Key Panic</h3>
       <div class="setting-row">
         <div class="setting-label"><strong>Enable Goon Corner</strong><span>Show pinned isolated Goon Corner hub in tab bar</span></div>
-        <input id="gc-enabled" type="checkbox" />
+        <label class="rp-switch"><input id="gc-enabled" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Vault PIN Lock</strong><span>Optional PIN required to open about:goon (blank = unlocked)</span></div>
@@ -152,15 +201,15 @@
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Built-in Ad &amp; Tracker Blocker</strong><span>EasyList-style filtering + Privacy Shield</span></div>
-        <input id="adblock-enabled" type="checkbox" />
+        <label class="rp-switch"><input id="adblock-enabled" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>HTTPS-Only Mode</strong><span>Automatically upgrade HTTP and warn before fallback</span></div>
-        <input id="https-only" type="checkbox" />
+        <label class="rp-switch"><input id="https-only" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Clear History on Exit</strong><span>Automatically sanitize browsing history when closing</span></div>
-        <input id="clear-on-exit" type="checkbox" />
+        <label class="rp-switch"><input id="clear-on-exit" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>DNS Forwarding (DoH)</strong><span>Use OS resolver or encrypt DNS via DNS-over-HTTPS (restart required)</span></div>
@@ -186,35 +235,35 @@
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>WebRTC IP Leak Guard</strong><span>Strip local LAN/mDNS host ICE candidates</span></div>
-        <input id="block-webrtc" type="checkbox" />
+        <label class="rp-switch"><input id="block-webrtc" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Anti-Fingerprinting</strong><span>Deterministic canvas noise, WebGL mask &amp; hardware clamping</span></div>
-        <input id="fp-protect" type="checkbox" />
+        <label class="rp-switch"><input id="fp-protect" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>GPC / Do Not Track</strong><span>Expose navigator.globalPrivacyControl &amp; doNotTrack = "1"</span></div>
-        <input id="gpc-dnt" type="checkbox" />
+        <label class="rp-switch"><input id="gpc-dnt" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Block 3rd-Party Cookies</strong><span>Isolate cross-site cookies (restart required)</span></div>
-        <input id="block-3p-cookies" type="checkbox" />
+        <label class="rp-switch"><input id="block-3p-cookies" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Strip Cross-Origin Referrer</strong><span>Trim Referer header to origin on cross-site requests</span></div>
-        <input id="strip-referrer" type="checkbox" />
+        <label class="rp-switch"><input id="strip-referrer" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Block Hardware &amp; Sensor APIs</strong><span>Block Battery, USB, HID, Serial, Bluetooth, MIDI &amp; Gamepads</span></div>
-        <input id="block-hw-apis" type="checkbox" />
+        <label class="rp-switch"><input id="block-hw-apis" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Block Device Permissions</strong><span>Deny camera, mic, geolocation &amp; sensor prompts</span></div>
-        <input id="block-dev-perms" type="checkbox" />
+        <label class="rp-switch"><input id="block-dev-perms" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Strict Tracking Prevention</strong><span>Block third-party trackers, beacons &amp; telemetry</span></div>
-        <input id="strict-tp" type="checkbox" />
+        <label class="rp-switch"><input id="strict-tp" type="checkbox" /><span class="rp-switch-track"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-label"><strong>Privacy Check &amp; DNS Dashboard</strong><span>Inspect live privacy score, DoH probe, and WebRTC/fingerprint self-tests</span></div>
@@ -231,7 +280,7 @@
     </div>
 
     <div class="card">
-      <h3>Keyboard Shortcuts <span class="muted" style="font-size:12px;">(Stored in config.toml)</span></h3>
+      <h3>Keyboard Shortcuts <span class="muted" style="font-size:12px;font-weight:500;">(Stored in config.toml)</span></h3>
       <div id="shortcuts-grid" class="shortcut-grid"></div>
     </div>
   </div>
@@ -259,12 +308,12 @@
     function populate(c) {
       cfg = c;
       applyThemeMode(c.appearance.theme);
-      document.documentElement.style.setProperty("--rp-accent", c.appearance.accent_color || "#4c8bf5");
+      document.documentElement.style.setProperty("--rp-accent", c.appearance.accent_color || "#5b8def");
       $("home-page").value = c.general.home_page;
       $("restore-session").checked = c.general.restore_session;
       $("newtab-wallpaper").value = c.general.newtab_wallpaper || "";
       $("theme").value = c.appearance.theme;
-      $("accent-color").value = c.appearance.accent_color || "#4c8bf5";
+      $("accent-color").value = c.appearance.accent_color || "#5b8def";
       syncAccentSwatches($("accent-color").value);
       $("tab-layout").value = c.appearance.tab_layout;
       $("show-bm-bar").checked = c.appearance.show_bookmarks_bar;

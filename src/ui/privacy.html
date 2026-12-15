@@ -125,7 +125,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 14px;
-      padding: 9px 0;
+      padding: 10px 0;
       border-bottom: 1px solid var(--border-subtle);
       flex-wrap: wrap;
     }
@@ -144,13 +144,6 @@
       display: block;
       font-size: 12px;
       color: var(--text-muted);
-    }
-    input[type="checkbox"] {
-      accent-color: var(--rp-accent);
-      width: 17px;
-      height: 17px;
-      cursor: pointer;
-      flex-shrink: 0;
     }
     .doh-actions {
       display: flex;
@@ -191,6 +184,32 @@
       color: #60a5fa;
       border: 1px solid rgba(59, 130, 246, 0.35);
     }
+    :root.theme-light .status-pass, body.theme-light .status-pass,
+    :root.theme-light .status-ok, body.theme-light .status-ok,
+    :root.theme-light .status-active, body.theme-light .status-active,
+    :root.theme-light .status-protected, body.theme-light .status-protected { color: #15803d; }
+    :root.theme-light .status-warn, body.theme-light .status-warn,
+    :root.theme-light .status-partial, body.theme-light .status-partial,
+    :root.theme-light .status-restart, body.theme-light .status-restart { color: #b45309; }
+    :root.theme-light .status-fail, body.theme-light .status-fail,
+    :root.theme-light .status-off, body.theme-light .status-off,
+    :root.theme-light .status-disabled, body.theme-light .status-disabled,
+    :root.theme-light .status-leak, body.theme-light .status-leak { color: #dc2626; }
+    :root.theme-light .status-info, body.theme-light .status-info { color: #1d4ed8; }
+    @media (prefers-color-scheme: light) {
+      :root.theme-system .status-pass, body.theme-system .status-pass,
+      :root.theme-system .status-ok, body.theme-system .status-ok,
+      :root.theme-system .status-active, body.theme-system .status-active,
+      :root.theme-system .status-protected, body.theme-system .status-protected { color: #15803d; }
+      :root.theme-system .status-warn, body.theme-system .status-warn,
+      :root.theme-system .status-partial, body.theme-system .status-partial,
+      :root.theme-system .status-restart, body.theme-system .status-restart { color: #b45309; }
+      :root.theme-system .status-fail, body.theme-system .status-fail,
+      :root.theme-system .status-off, body.theme-system .status-off,
+      :root.theme-system .status-disabled, body.theme-system .status-disabled,
+      :root.theme-system .status-leak, body.theme-system .status-leak { color: #dc2626; }
+      :root.theme-system .status-info, body.theme-system .status-info { color: #1d4ed8; }
+    }
     .probe-box {
       background: var(--bg-input);
       border: 1px solid var(--border-subtle);
@@ -222,7 +241,12 @@
 <body>
   <div class="page-shell">
     <div class="page-header">
-      <h1>Privacy Check &amp; DNS</h1>
+      <h1>
+        <span class="rp-icon-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        </span>
+        Privacy Check &amp; DNS
+      </h1>
       <div class="actions-row">
         <button id="btn-open-settings" class="btn">Open Settings</button>
         <button id="btn-run-check" class="btn primary">Run Live Privacy &amp; DNS Check</button>
@@ -310,47 +334,47 @@
         </h3>
         <div class="setting-row">
           <div class="setting-label"><strong>Ad &amp; Tracker Blocker</strong><span>Block known ad &amp; tracking domains</span></div>
-          <input id="tog-adblock" type="checkbox" />
+          <label class="rp-switch"><input id="tog-adblock" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><strong>HTTPS-Only Mode</strong><span>Upgrade HTTP connections and warn on fallback</span></div>
-          <input id="tog-https" type="checkbox" />
+          <label class="rp-switch"><input id="tog-https" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><strong>WebRTC IP Leak Guard</strong><span>Strip private LAN/mDNS host ICE candidates</span></div>
-          <input id="tog-webrtc" type="checkbox" />
+          <label class="rp-switch"><input id="tog-webrtc" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><strong>Anti-Fingerprinting</strong><span>Canvas noise, WebGL mask &amp; hardware clamping</span></div>
-          <input id="tog-fp" type="checkbox" />
+          <label class="rp-switch"><input id="tog-fp" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><strong>GPC / Do Not Track</strong><span>Send Sec-GPC &amp; DNT headers + navigator flags</span></div>
-          <input id="tog-gpc" type="checkbox" />
+          <label class="rp-switch"><input id="tog-gpc" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><strong>Block 3rd-Party Cookies</strong><span>Isolate cross-site cookies (restart required)</span></div>
-          <input id="tog-cookies" type="checkbox" />
+          <label class="rp-switch"><input id="tog-cookies" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><strong>Clear History on Exit</strong><span>Sanitize browsing history when closing</span></div>
-          <input id="tog-clear-exit" type="checkbox" />
+          <label class="rp-switch"><input id="tog-clear-exit" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><strong>Strip Cross-Origin Referrer</strong><span>Trim Referer header to origin on cross-site requests</span></div>
-          <input id="tog-referrer" type="checkbox" />
+          <label class="rp-switch"><input id="tog-referrer" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><strong>Block Hardware &amp; Sensor APIs</strong><span>Block Battery, USB, HID, Serial, Bluetooth, MIDI &amp; Gamepads</span></div>
-          <input id="tog-hw-apis" type="checkbox" />
+          <label class="rp-switch"><input id="tog-hw-apis" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><strong>Block Device Permissions</strong><span>Deny camera, mic, geolocation &amp; sensor prompts</span></div>
-          <input id="tog-dev-perms" type="checkbox" />
+          <label class="rp-switch"><input id="tog-dev-perms" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><strong>Strict Tracking Prevention</strong><span>Block third-party trackers, beacons &amp; telemetry</span></div>
-          <input id="tog-strict-tp" type="checkbox" />
+          <label class="rp-switch"><input id="tog-strict-tp" type="checkbox" /><span class="rp-switch-track"></span></label>
         </div>
       </div>
     </div>
