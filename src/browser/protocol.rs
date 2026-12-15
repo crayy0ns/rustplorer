@@ -9,6 +9,7 @@ pub const CHROME_CSS: &str = include_str!("../ui/chrome.css");
 pub const CHROME_JS: &str = include_str!("../ui/chrome.js");
 pub const MENU_HTML: &str = include_str!("../ui/menu.html");
 pub const POPUP_HTML: &str = include_str!("../ui/popup.html");
+pub const OMNIBOX_HTML: &str = include_str!("../ui/omnibox.html");
 pub const INJECT_PAGE_JS: &str = include_str!("../ui/inject_page.js");
 pub const ABOUT_PAGES_CSS: &str = include_str!("../ui/about_pages.css");
 pub const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
@@ -276,6 +277,11 @@ pub fn handle_rustplorer_protocol(
             StatusCode::OK,
             "text/html; charset=utf-8",
             Cow::Borrowed(POPUP_HTML.as_bytes()),
+        ),
+        ("chrome", "omnibox.html") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            Cow::Borrowed(OMNIBOX_HTML.as_bytes()),
         ),
         ("chrome", "theme.css") => {
             let mut css = build_theme_override_css(config);

@@ -517,10 +517,18 @@ impl BrowserApp {
                                 break;
                             }
                         }
+                        if let Some(win) = self.windows.get_mut(&window_id) {
+                            win.hide_omnibox_popup();
+                        }
                     } else if let Some(win) = self.windows.get_mut(&window_id) {
                         if !win.menu_popup_within_grace() {
                             win.close_menu_popup_from_blur();
                         }
+                    }
+                }
+                WindowEvent::Moved(_) => {
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.hide_omnibox_popup();
                     }
                 }
                 WindowEvent::Resized(size) => {
@@ -528,6 +536,7 @@ impl BrowserApp {
                     let mut entered_minimized = false;
                     let mut need_sync = false;
                     if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.hide_omnibox_popup();
                         if win.menu_popup.is_some() {
                             win.close_menu_popup();
                         }
@@ -2126,7 +2135,32 @@ impl BrowserApp {
                     },
                 );
             }
-            ChromeCommand::UpdateOmniboxPopup { .. } | ChromeCommand::CloseOmniboxPopup => {}
+            ChromeCommand::UpdateOmniboxPopup {
+                x,
+                y,
+                width,
+                items,
+                selected,
+            } => {
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.show_omnibox_popup(
+                        x,
+                        y,
+                        width,
+                        &items,
+                        selected,
+                        target,
+                        &self.config,
+                        &self.user_chrome_css,
+                        self.proxy.clone(),
+                    );
+                }
+            }
+            ChromeCommand::CloseOmniboxPopup => {
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.hide_omnibox_popup();
+                }
+            }
             ChromeCommand::OmniboxPick {
                 url,
                 tab_id,
@@ -3349,7 +3383,8 @@ impl BrowserApp {
                             } else {
                                 (x, y)
                             };
-                            win.open_extension_popup(
+                            win.open_ext_popup_window(
+                                &ext.id,
                                 &title,
                                 &url,
                                 init_script,
@@ -3365,23 +3400,31 @@ impl BrowserApp {
                 }
             }
             ChromeCommand::OpenExtensionOptions { ext_id } => {
-                if let Some(ext) = self.extensions.iter().find(|e| e.id == ext_id) {
+                if let Some(ext) = self.extensions.iter().find(|e| e.id == ext_id).cloned() {
                     if let Some(opt_rel) = ext.options_path.as_deref() {
                         let url = format!(
                             "rustplorer://ext/{}/{}",
                             ext.id,
                             opt_rel.trim_start_matches('/')
                         );
-                        self.handle_chrome_command(
-                            window_id,
-                            None,
-                            ChromeCommand::NewTab {
-                                url: Some(url),
-                                group_id: None,
-                                active: true,
-                            },
-                            target,
-                        );
+                        let empty = HashMap::new();
+                        let st = self.ext_storage.get(&ext.id).unwrap_or(&empty);
+                        let init_script = build_extension_page_init_script(&ext, st);
+                        if let Some(win) = self.windows.get_mut(&window_id) {
+                            let effective_group = win.active_workspace.clone();
+                            let _ = win.open_extension_tab_with_init(
+                                url,
+                                effective_group,
+                                true,
+                                Some(&init_script),
+                                self.config.clone(),
+                                self.nav_policy.clone(),
+                                &self.user_content_css,
+                                self.proxy.clone(),
+                            );
+                        }
+                        self.refresh_bookmarks_cache(window_id);
+                        self.sync_window(window_id);
                     }
                 }
             }
