@@ -505,6 +505,11 @@ impl BrowserApp {
                             closed_popup = true;
                             break;
                         }
+                        if win.is_omnibox_popup_id(window_id) {
+                            win.hide_omnibox_popup();
+                            closed_popup = true;
+                            break;
+                        }
                     }
                     if !closed_popup {
                         self.close_window(window_id);
@@ -520,6 +525,16 @@ impl BrowserApp {
                         }
                         if let Some(win) = self.windows.get_mut(&window_id) {
                             win.hide_omnibox_popup();
+                            let _ = win.chrome_webview.evaluate_script(
+                                "window.__rpBlurOmnibox && window.__rpBlurOmnibox();",
+                            );
+                            let moved_to_menu = win
+                                .menu_popup
+                                .as_ref()
+                                .is_some_and(|(mw, _)| mw.is_focused());
+                            if !moved_to_menu && !window::is_browser_window_active(&win.window) {
+                                win.close_menu_popup_from_blur();
+                            }
                         }
                     } else if let Some(win) = self.windows.get_mut(&window_id) {
                         if !win.menu_popup_within_grace() {
@@ -629,6 +644,9 @@ impl BrowserApp {
             && self.windows.values().filter(|w| !w.is_private).count() <= 1;
         if is_last_non_private {
             self.persist_session();
+        }
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            win.destroy_all_popups();
         }
         self.windows.remove(&window_id);
         self.modifiers.remove(&window_id);
@@ -1432,6 +1450,37 @@ impl BrowserApp {
                 win.close_menu_popup();
             }
         }
+        if matches!(
+            cmd,
+            ChromeCommand::SelectTab { .. }
+                | ChromeCommand::NewTab { .. }
+                | ChromeCommand::CloseTab { .. }
+                | ChromeCommand::Navigate { .. }
+                | ChromeCommand::GoBack
+                | ChromeCommand::GoForward
+                | ChromeCommand::JumpHistory { .. }
+                | ChromeCommand::Reload { .. }
+                | ChromeCommand::GoHome
+                | ChromeCommand::ToggleAppMenu
+                | ChromeCommand::OpenFloatingMenu { .. }
+                | ChromeCommand::OpenExtensionPopup { .. }
+                | ChromeCommand::WindowDrag
+                | ChromeCommand::WindowMinimize
+                | ChromeCommand::WindowToggleMaximize
+                | ChromeCommand::ToggleTabLayout
+                | ChromeCommand::ToggleFullscreen
+                | ChromeCommand::TogglePanicMode
+                | ChromeCommand::SwitchWorkspace { .. }
+                | ChromeCommand::ToggleSplitView { .. }
+                | ChromeCommand::SetOverlayState {
+                    modal_open: true,
+                    ..
+                }
+        ) {
+            if let Some(win) = self.windows.get_mut(&window_id) {
+                win.hide_omnibox_popup();
+            }
+        }
 
         match cmd {
             ChromeCommand::RequestStateSync => {
@@ -2193,7 +2242,24 @@ impl BrowserApp {
                 new_tab,
                 active,
             } => {
-                if kind == "tab" {
+                if kind == "search_shortcut" {
+                    if let Some(win) = self.windows.get(&window_id) {
+                        if let Ok(json_url) = serde_json::to_string(&url) {
+                            let js = format!(
+                                "window.__rpSetOmniboxText && window.__rpSetOmniboxText({json_url});"
+                            );
+                            let _ = win.chrome_webview.evaluate_script(&js);
+                        }
+                    }
+                    return;
+                }
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.hide_omnibox_popup();
+                    let _ = win.chrome_webview.evaluate_script(
+                        "window.__rpBlurOmnibox && window.__rpBlurOmnibox();",
+                    );
+                }
+                if kind == "open_tab" || kind == "tab" {
                     if let Some(tid) = tab_id {
                         self.handle_chrome_command(
                             window_id,
