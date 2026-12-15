@@ -12,11 +12,12 @@ use crate::browser::protocol::{extension_asset_url, protocol_to_display_about};
 use crate::browser::webview_host::{locked_startup_engine_flags, ContextPool, NavPolicy};
 use crate::browser::window::BrowserWindow;
 use crate::config::paths::AppPaths;
-use crate::config::{AppConfig, TabLayout};
+use crate::config::{AppConfig, TabLayout, ThemeMode};
 use crate::core::adblock::{strip_tracking_params, AdBlocker};
 use crate::core::extensions::{
-    build_extension_injection_script, build_extension_page_init_script, download_amo_xpi,
-    install_xpi_bytes, search_amo_addons, ExtensionInfo, ExtensionRecord, ExtensionToolbarItem,
+    build_extension_injection_script, build_extension_page_init_script,
+    build_extension_popup_init_script, download_amo_xpi, install_xpi_bytes, search_amo_addons,
+    ExtensionInfo, ExtensionPopupContext, ExtensionRecord, ExtensionToolbarItem,
     WebExtensionManifest,
 };
 use crate::core::memory::{measure_browser_memory, trim_browser_memory};
@@ -32,8 +33,8 @@ use crate::core::tabs::sanitize_favicon;
 use crate::error::Result;
 use crate::ipc::internal_pages::handle_internal_command;
 use crate::ipc::{
-    is_addons_tab_url, is_command_allowed_from_content, is_extension_origin,
-    is_internal_about_origin, is_safe_web_link_url, ChromeCommand, HostEvent,
+    is_addons_tab_url, is_command_allowed_from_content, is_ext_popup_command_allowed,
+    is_extension_origin, is_internal_about_origin, is_safe_web_link_url, ChromeCommand, HostEvent,
 };
 use crate::storage::bookmarks::Bookmark;
 use crate::storage::history::ClearTimeRange;
@@ -666,8 +667,32 @@ impl BrowserApp {
                         .map(|t| t.url.clone())
                         .unwrap_or_default();
                     let is_internal = is_internal_about_origin(&origin_url, &tab_url);
-                    let is_ext_origin = is_extension_origin(&origin_url, &tab_url)
-                        || tab_id.to_ascii_lowercase().starts_with("ext-popup:");
+                    if let Some(popup_ext_id) = tab_id.strip_prefix("ext-popup:") {
+                        if !is_ext_popup_command_allowed(popup_ext_id, &cmd) {
+                            warn!(
+                                "Blocked unauthorized IPC from extension popup {}: {:?}",
+                                popup_ext_id, cmd
+                            );
+                            return;
+                        }
+                        let should_close_popup = matches!(
+                            cmd,
+                            ChromeCommand::CloseAppMenu
+                                | ChromeCommand::OpenExtensionOptions { .. }
+                                | ChromeCommand::ToggleExtension { .. }
+                                | ChromeCommand::ToggleSiteShield { .. }
+                                | ChromeCommand::NewTab { .. }
+                                | ChromeCommand::OpenLinkInTab { .. }
+                        );
+                        self.handle_chrome_command(window_id, Some(tab_id), cmd, target);
+                        if should_close_popup {
+                            if let Some(win) = self.windows.get_mut(&window_id) {
+                                win.close_menu_popup();
+                            }
+                        }
+                        return;
+                    }
+                    let is_ext_origin = is_extension_origin(&origin_url, &tab_url);
                     let allowed_from_ext = is_ext_origin
                         && matches!(
                             cmd,
@@ -3360,6 +3385,7 @@ impl BrowserApp {
                     .extensions
                     .iter()
                     .find(|e| e.id == ext_id && e.enabled)
+                    .cloned()
                 {
                     if let Some(popup_rel) = ext.popup_path.as_deref() {
                         let url = format!(
@@ -3369,7 +3395,48 @@ impl BrowserApp {
                         );
                         let empty = HashMap::new();
                         let st = self.ext_storage.get(&ext.id).unwrap_or(&empty);
-                        let init_script = build_extension_page_init_script(ext, st);
+                        let (is_light_theme, active_tab_url, active_tab_title, active_blocked_count) =
+                            if let Some(win) = self.windows.get(&window_id) {
+                                if source_tab_id.is_none() && win.menu_popup_recently_closed_by_blur()
+                                {
+                                    return;
+                                }
+                                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+                                let is_light = cfg.appearance.theme == ThemeMode::Light;
+                                let (turl, ttitle, tblocked) = win
+                                    .tabs
+                                    .active_tab()
+                                    .map(|t| (t.url.clone(), t.title.clone(), t.blocked_count))
+                                    .unwrap_or_default();
+                                (is_light, turl, ttitle, tblocked)
+                            } else {
+                                (false, String::new(), String::new(), 0)
+                            };
+                        let active_host = Url::parse(&active_tab_url)
+                            .ok()
+                            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                            .unwrap_or_default();
+                        let active_whitelisted = !active_host.is_empty()
+                            && self
+                                .nav_policy
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .whitelisted_hosts
+                                .contains(&active_host);
+                        let icon_url = ext
+                            .icon_path
+                            .as_deref()
+                            .map(|p| extension_asset_url(&ext.id, p));
+                        let popup_ctx = ExtensionPopupContext {
+                            active_tab_url,
+                            active_tab_title,
+                            active_host,
+                            active_blocked_count,
+                            active_whitelisted,
+                            is_light_theme,
+                            icon_url,
+                        };
+                        let init_script = build_extension_popup_init_script(&ext, st, &popup_ctx);
                         let title = ext.name.clone();
                         if let Some(win) = self.windows.get_mut(&window_id) {
                             let (popup_x, popup_y) = if source_tab_id.is_some() {

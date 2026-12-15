@@ -1247,3 +1247,201 @@ pub fn build_extension_page_init_script(
         "(function() {{\n{shim}\nwindow.browser = __api;\nwindow.chrome = __api;\n}})();"
     )
 }
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ExtensionPopupContext {
+    pub active_tab_url: String,
+    pub active_tab_title: String,
+    pub active_host: String,
+    pub active_blocked_count: u64,
+    pub active_whitelisted: bool,
+    pub is_light_theme: bool,
+    pub icon_url: Option<String>,
+}
+
+/// Builds the initialization script for an extension toolbar popup, injecting active-tab context,
+/// `Escape` close handling, and a blank-popup watchdog fallback control panel.
+pub fn build_extension_popup_init_script(
+    ext: &ExtensionRecord,
+    storage_data: &HashMap<String, serde_json::Value>,
+    ctx: &ExtensionPopupContext,
+) -> String {
+    let ext_dir = Path::new(&ext.install_dir);
+    let default_locale = serde_json::from_str::<WebExtensionManifest>(
+        ext.manifest_json.trim_start_matches('\u{feff}'),
+    )
+    .ok()
+    .and_then(|m| m.default_locale);
+    let messages = load_locale_messages(ext_dir, default_locale.as_deref());
+    let shim = build_webextension_shim_js(ext, storage_data, &messages);
+    let ctx_json = to_safe_js_json(ctx, "{}")
+        .replace("</script", "<\\/script")
+        .replace("</SCRIPT", "<\\/SCRIPT");
+    let ext_meta = serde_json::json!({
+        "id": ext.id,
+        "name": ext.name,
+        "version": ext.version,
+        "compat_status": ext.compat_status,
+        "compat_notes": ext.compat_notes,
+        "has_options": ext.options_path.is_some(),
+    });
+    let ext_meta_json = to_safe_js_json(&ext_meta, "{}")
+        .replace("</script", "<\\/script")
+        .replace("</SCRIPT", "<\\/SCRIPT");
+
+    format!(
+        r#"(function() {{
+{shim}
+const __rpCtx = {ctx_json};
+const __rpExt = {ext_meta_json};
+__api.tabs.query = (_q, cb) => {{
+  const tabs = [{{
+    id: 1,
+    active: true,
+    currentWindow: true,
+    url: __rpCtx.active_tab_url || location.href,
+    title: __rpCtx.active_tab_title || document.title || ''
+  }}];
+  return __resolveWithCb(Promise.resolve(tabs), cb);
+}};
+__api.windows = {{
+  getCurrent: (cb) => __resolveWithCb(Promise.resolve({{ id: 1, focused: true, type: 'normal' }}), cb)
+}};
+__api.runtime.getBackgroundPage = (cb) => __resolveWithCb(Promise.resolve(null), cb);
+window.browser = __api;
+window.chrome = __api;
+
+let __rpPopupRuntimeError = false;
+window.addEventListener('error', () => {{ __rpPopupRuntimeError = true; }});
+window.addEventListener('keydown', (e) => {{
+  if (e.key === 'Escape') {{
+    e.preventDefault();
+    __postCmd({{ cmd: 'close_app_menu' }});
+  }}
+}});
+
+function __rpEsc(s) {{
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}}
+
+function __rpPopupLooksBlank() {{
+  const b = document.body;
+  if (!b) return true;
+  if (b.classList.contains('loading')) return true;
+  let cs = null;
+  try {{ cs = getComputedStyle(b); }} catch (_e) {{}}
+  if (cs) {{
+    const op = parseFloat(cs.opacity || '1');
+    if (!Number.isNaN(op) && op < 0.1) return true;
+    if (cs.visibility === 'hidden' || cs.display === 'none') return true;
+  }}
+  const textLen = (b.innerText || '').trim().length;
+  const h = b.getBoundingClientRect ? b.getBoundingClientRect().height : 0;
+  if (textLen === 0 && h < 28) return true;
+  return __rpPopupRuntimeError && textLen < 8;
+}}
+
+function __rpMountFallbackPanel() {{
+  if (document.getElementById('rp-ext-fallback')) return;
+  const light = !!__rpCtx.is_light_theme;
+  const bg = light ? '#ffffff' : '#18181c';
+  const surface = light ? '#f4f5f7' : '#212127';
+  const border = light ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.1)';
+  const fg = light ? '#111827' : '#f0f0f3';
+  const muted = light ? '#4b5563' : '#9b9ba6';
+  const accent = light ? '#2563eb' : '#5b8def';
+  const warnBg = light ? 'rgba(217,119,6,0.12)' : 'rgba(245,158,11,0.14)';
+  const warnFg = light ? '#b45309' : '#fbbf24';
+
+  const root = document.createElement('div');
+  root.id = 'rp-ext-fallback';
+  root.style.cssText = `position:fixed;inset:0;z-index:2147483647;background:${{bg}};color:${{fg}};font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;font-size:12.5px;line-height:1.45;padding:14px;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;overflow-y:auto;`;
+
+  const iconHtml = __rpCtx.icon_url
+    ? `<img src="${{__rpEsc(__rpCtx.icon_url)}}" alt="" style="width:24px;height:24px;border-radius:5px;object-fit:contain;" />`
+    : `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${{accent}}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.315 8.685a.98.98 0 0 1 .837-.276c.47.07.802.48.968.925a2.501 2.501 0 1 0 3.214-3.214c-.446-.166-.855-.497-.925-.968a.979.979 0 0 1 .276-.837l1.61-1.61a2.404 2.404 0 0 1 1.705-.707c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>`;
+
+  const badgeLabel = String(__rpExt.compat_status || '').toLowerCase() === 'partial' ? 'Background API' : 'Control Panel';
+  const hostRow = __rpCtx.active_host ? `
+    <div style="background:${{surface}};border:1px solid ${{border}};border-radius:9px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <div style="min-width:0;">
+        <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${{__rpEsc(__rpCtx.active_host)}}</div>
+        <div style="font-size:11.5px;color:${{muted}};">${{Number(__rpCtx.active_blocked_count || 0)}} blocked · Shield ${{__rpCtx.active_whitelisted ? 'Paused' : 'Active'}}</div>
+      </div>
+      <button id="rp-fb-shield" style="background:${{accent}};color:#fff;border:none;border-radius:7px;padding:6px 10px;font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;">
+        ${{__rpCtx.active_whitelisted ? 'Resume Shield' : 'Pause Shield'}}
+      </button>
+    </div>` : '';
+
+  const optBtn = __rpExt.has_options
+    ? `<button id="rp-fb-options" style="background:${{accent}};color:#fff;border:none;border-radius:7px;padding:7px 10px;font-size:12px;font-weight:600;cursor:pointer;text-align:center;">Open Options / Dashboard</button>`
+    : '';
+
+  root.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;padding-bottom:8px;border-bottom:1px solid ${{border}};">
+      <div style="width:34px;height:34px;border-radius:8px;background:${{surface}};border:1px solid ${{border}};display:flex;align-items:center;justify-content:center;flex-shrink:0;">${{iconHtml}}</div>
+      <div style="min-width:0;flex:1;">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${{__rpEsc(__rpExt.name || __rpExt.id)}}</span>
+          <span style="font-size:11px;color:${{muted}};">v${{__rpEsc(__rpExt.version || '0.0.0')}}</span>
+        </div>
+        <span style="display:inline-block;margin-top:2px;font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:999px;background:${{warnBg}};color:${{warnFg}};">${{badgeLabel}}</span>
+      </div>
+    </div>
+    <div style="background:${{surface}};border:1px solid ${{border}};border-radius:9px;padding:9px 11px;font-size:11.5px;color:${{muted}};">
+      ${{__rpEsc(__rpExt.compat_notes || 'This extension popup relies on Firefox background APIs.')}}
+      <div style="margin-top:4px;color:${{fg}};font-weight:500;">Rustplorer's native Privacy Shield handles network ad &amp; tracker blocking automatically.</div>
+    </div>
+    ${{hostRow}}
+    <div style="display:flex;flex-direction:column;gap:6px;margin-top:auto;">
+      ${{optBtn}}
+      <div style="display:flex;gap:6px;">
+        <button id="rp-fb-addons" style="flex:1;background:${{surface}};color:${{fg}};border:1px solid ${{border}};border-radius:7px;padding:7px 8px;font-size:12px;font-weight:600;cursor:pointer;">Manage Add-ons</button>
+        <button id="rp-fb-disable" style="flex:1;background:${{surface}};color:${{fg}};border:1px solid ${{border}};border-radius:7px;padding:7px 8px;font-size:12px;font-weight:600;cursor:pointer;">Disable</button>
+      </div>
+      <button id="rp-fb-raw" style="background:transparent;color:${{muted}};border:none;padding:4px;font-size:11px;cursor:pointer;text-decoration:underline;">Show Raw Popup</button>
+    </div>
+  `;
+
+  (document.documentElement || document.body).appendChild(root);
+  document.getElementById('rp-fb-shield')?.addEventListener('click', () => {{
+    __postCmd({{ cmd: 'toggle_site_shield', host: __rpCtx.active_host }});
+  }});
+  document.getElementById('rp-fb-options')?.addEventListener('click', () => {{
+    __postCmd({{ cmd: 'open_extension_options', ext_id: __rpExt.id }});
+  }});
+  document.getElementById('rp-fb-addons')?.addEventListener('click', () => {{
+    __postCmd({{ cmd: 'new_tab', url: 'about:addons', group_id: null, active: true }});
+  }});
+  document.getElementById('rp-fb-disable')?.addEventListener('click', () => {{
+    __postCmd({{ cmd: 'toggle_extension', id: __rpExt.id, enabled: false }});
+  }});
+  document.getElementById('rp-fb-raw')?.addEventListener('click', () => {{
+    if (document.body) {{
+      document.body.classList.remove('loading');
+      document.body.style.opacity = '1';
+      document.body.style.visibility = 'visible';
+    }}
+    root.remove();
+  }});
+}}
+
+function __rpScheduleWatchdog() {{
+  setTimeout(() => {{
+    if (__rpPopupLooksBlank()) __rpMountFallbackPanel();
+  }}, 420);
+}}
+
+if (document.readyState === 'loading') {{
+  document.addEventListener('DOMContentLoaded', __rpScheduleWatchdog, {{ once: true }});
+}} else {{
+  __rpScheduleWatchdog();
+}}
+}})();"#,
+    )
+}

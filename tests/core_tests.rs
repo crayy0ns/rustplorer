@@ -1811,3 +1811,121 @@ fn test_omnibox_pick_close_popup_ipc_deserialization_and_ext_origin() {
     assert!(is_extension_origin("http://rustplorer.ext/my-ext/options.html", ""));
     assert!(!is_extension_origin("https://example.com", "https://example.com"));
 }
+
+#[test]
+fn test_extension_popup_init_script_and_watchdog() {
+    use rustplorer::core::extensions::{
+        build_extension_popup_init_script, ExtensionPopupContext, ExtensionRecord,
+    };
+    use std::collections::HashMap;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ext = ExtensionRecord {
+        id: "uBlock0@raymondhill.net".to_string(),
+        name: "uBlock</script>\nOrigin".to_string(),
+        version: "1.77.4".to_string(),
+        description: "Blocker".to_string(),
+        enabled: true,
+        install_dir: tmp.path().to_string_lossy().to_string(),
+        source_url: "https://addons.mozilla.org/".to_string(),
+        manifest_json: r#"{"manifest_version":2,"name":"uBlock Origin","version":"1.77.4"}"#
+            .to_string(),
+        popup_path: Some("popup-fenix.html".to_string()),
+        options_path: Some("dashboard.html".to_string()),
+        icon_path: Some("img/icon_64.png".to_string()),
+        compat_status: "partial".to_string(),
+        compat_notes: "Partial support — webRequestBlocking unavailable".to_string(),
+        installed_at: 0,
+    };
+    let ctx = ExtensionPopupContext {
+        active_tab_url: "https://example.com/article".to_string(),
+        active_tab_title: "Example Article".to_string(),
+        active_host: "example.com".to_string(),
+        active_blocked_count: 14,
+        active_whitelisted: false,
+        is_light_theme: false,
+        icon_url: Some("http://rustplorer.ext/uBlock0@raymondhill.net/img/icon_64.png".to_string()),
+    };
+    let script = build_extension_popup_init_script(&ext, &HashMap::new(), &ctx);
+    assert!(script.contains("https://example.com/article"));
+    assert!(script.contains("Example Article"));
+    assert!(script.contains("__rpMountFallbackPanel"));
+    assert!(script.contains("__rpPopupLooksBlank"));
+    assert!(!script.contains("</script>"));
+    assert!(script.contains("<\\/script>"));
+}
+
+#[test]
+fn test_ext_popup_ipc_allowlist() {
+    use rustplorer::ipc::{is_ext_popup_command_allowed, ChromeCommand};
+    use std::collections::HashMap;
+
+    let own_id = "uBlock0@raymondhill.net";
+    assert!(is_ext_popup_command_allowed(
+        own_id,
+        &ChromeCommand::CloseAppMenu
+    ));
+    assert!(is_ext_popup_command_allowed(
+        own_id,
+        &ChromeCommand::ToggleSiteShield {
+            host: "example.com".to_string()
+        }
+    ));
+    assert!(is_ext_popup_command_allowed(
+        own_id,
+        &ChromeCommand::OpenExtensionOptions {
+            ext_id: own_id.to_string()
+        }
+    ));
+    assert!(is_ext_popup_command_allowed(
+        own_id,
+        &ChromeCommand::ToggleExtension {
+            id: own_id.to_string(),
+            enabled: false
+        }
+    ));
+    assert!(is_ext_popup_command_allowed(
+        own_id,
+        &ChromeCommand::ExtStorageSet {
+            ext_id: own_id.to_string(),
+            items: HashMap::new()
+        }
+    ));
+    assert!(is_ext_popup_command_allowed(
+        own_id,
+        &ChromeCommand::NewTab {
+            url: Some("about:addons".to_string()),
+            group_id: None,
+            active: true
+        }
+    ));
+
+    // Reject cross-extension IDs, non-addons internal tabs, and privileged commands
+    assert!(!is_ext_popup_command_allowed(
+        own_id,
+        &ChromeCommand::OpenExtensionOptions {
+            ext_id: "other@ext".to_string()
+        }
+    ));
+    assert!(!is_ext_popup_command_allowed(
+        own_id,
+        &ChromeCommand::ToggleExtension {
+            id: "other@ext".to_string(),
+            enabled: false
+        }
+    ));
+    assert!(!is_ext_popup_command_allowed(
+        own_id,
+        &ChromeCommand::NewTab {
+            url: Some("about:settings".to_string()),
+            group_id: None,
+            active: true
+        }
+    ));
+    assert!(!is_ext_popup_command_allowed(
+        own_id,
+        &ChromeCommand::RemoveExtension {
+            id: own_id.to_string()
+        }
+    ));
+}

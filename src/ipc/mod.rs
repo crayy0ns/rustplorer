@@ -628,6 +628,24 @@ pub fn is_addons_tab_url(tab_url: &str) -> bool {
         || low.starts_with("rustplorer://about/addons?")
 }
 
+/// Enforces strict command allowlisting for extension toolbar popup windows (`ext-popup:<id>`).
+pub fn is_ext_popup_command_allowed(popup_ext_id: &str, cmd: &ChromeCommand) -> bool {
+    match cmd {
+        ChromeCommand::CloseAppMenu | ChromeCommand::ToggleSiteShield { .. } => true,
+        ChromeCommand::ExtStorageSet { ext_id, .. }
+        | ChromeCommand::ExtStorageRemove { ext_id, .. }
+        | ChromeCommand::ExtStorageClear { ext_id }
+        | ChromeCommand::OpenExtensionOptions { ext_id } => ext_id == popup_ext_id,
+        ChromeCommand::ToggleExtension { id, .. } => id == popup_ext_id,
+        ChromeCommand::OpenLinkInTab { url, .. } => is_safe_web_link_url(url, false),
+        ChromeCommand::NewTab {
+            url: Some(target_url),
+            ..
+        } => target_url.trim().eq_ignore_ascii_case("about:addons"),
+        _ => false,
+    }
+}
+
 /// Full UI state snapshot pushed to the browser chrome WebView.
 #[derive(Debug, Clone, Serialize)]
 pub struct ChromeStateSnapshot {
