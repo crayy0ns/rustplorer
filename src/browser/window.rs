@@ -1093,7 +1093,7 @@ impl BrowserWindow {
         }
     }
 
-    pub fn sync_webview_theme_backgrounds(&self, theme: ThemeMode) {
+    pub fn sync_webview_theme_backgrounds(&mut self, theme: ThemeMode) {
         let bg = if theme == ThemeMode::Light {
             (246, 247, 249, 255)
         } else {
@@ -1103,14 +1103,9 @@ impl BrowserWindow {
         for wv in self.tab_webviews.values() {
             let _ = wv.set_background_color(bg);
         }
-        if let Some((_, ref wv)) = self.omnibox_popup {
-            let popup_bg = if theme == ThemeMode::Light {
-                (255, 255, 255, 255)
-            } else {
-                (34, 34, 38, 255)
-            };
-            let _ = wv.set_background_color(popup_bg);
-        }
+        self.hide_omnibox_popup();
+        self.omnibox_popup = None;
+        self.omnibox_popup_ready = false;
     }
 
     pub fn close_menu_popup(&mut self) {
@@ -1135,7 +1130,13 @@ impl BrowserWindow {
         user_chrome_css: &Arc<String>,
         proxy: EventLoopProxy<AppEvent>,
     ) {
-        if items.is_empty() {
+        if items.is_empty()
+            || self.is_minimized
+            || self.is_fullscreen
+            || self.panic_active
+            || self.overlay.modal_open
+            || !is_browser_window_active(&self.window)
+        {
             self.hide_omnibox_popup();
             return;
         }
@@ -1169,7 +1170,6 @@ impl BrowserWindow {
                 .with_title("Rustplorer Omnibox")
                 .with_decorations(false)
                 .with_resizable(false)
-                .with_always_on_top(true)
                 .with_transparent(false)
                 .with_visible(false)
                 .with_inner_size(LogicalSize::new(popup_w, popup_h))
@@ -1225,8 +1225,32 @@ impl BrowserWindow {
     /// Hides the floating omnibox autocomplete popup without destroying its WebView.
     pub fn hide_omnibox_popup(&mut self) {
         if let Some((ref w, _)) = self.omnibox_popup {
+            #[cfg(target_os = "windows")]
+            {
+                #[link(name = "user32")]
+                extern "system" {
+                    fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+                }
+                const SW_HIDE: i32 = 0;
+                unsafe {
+                    ShowWindow(w.hwnd(), SW_HIDE);
+                }
+            }
             w.set_visible(false);
         }
+    }
+
+    pub fn is_omnibox_popup_id(&self, id: WindowId) -> bool {
+        self.omnibox_popup
+            .as_ref()
+            .is_some_and(|(w, _)| w.id() == id)
+    }
+
+    pub fn destroy_all_popups(&mut self) {
+        self.close_menu_popup();
+        self.hide_omnibox_popup();
+        self.omnibox_popup = None;
+        self.omnibox_popup_ready = false;
     }
 
     pub fn close_menu_popup_from_blur(&mut self) {
@@ -1276,7 +1300,7 @@ impl BrowserWindow {
         };
 
         let popup_w = 278.0;
-        let popup_h = 680.0_f64.min((win_h - top_bar_h - 12.0).max(260.0));
+        let popup_h = 820.0_f64.min((win_h - top_bar_h - 12.0).max(260.0));
         let lx = win_w - popup_w - 8.0;
         let ly = top_bar_h;
 
@@ -1461,7 +1485,6 @@ impl BrowserWindow {
             .with_title(title)
             .with_decorations(false)
             .with_resizable(false)
-            .with_always_on_top(true)
             .with_transparent(false)
             .with_visible(false)
             .with_inner_size(LogicalSize::new(popup_w, popup_h))
@@ -1581,6 +1604,7 @@ fn apply_popup_win32_style(window: &Window, x: i32, y: i32, w: i32, h: i32, is_l
     const WS_MINIMIZEBOX: i32 = 0x0002_0000;
     const WS_MAXIMIZEBOX: i32 = 0x0001_0000;
     const WS_POPUP: i32 = i32::MIN;
+    const WS_EX_TOPMOST: i32 = 0x0000_0008;
     const WS_EX_WINDOWEDGE: i32 = 0x0000_0100;
     const WS_EX_DLGMODALFRAME: i32 = 0x0000_0001;
     const WS_EX_CLIENTEDGE: i32 = 0x0000_0200;
@@ -1603,7 +1627,8 @@ fn apply_popup_win32_style(window: &Window, x: i32, y: i32, w: i32, h: i32, is_l
             | WS_POPUP;
         SetWindowLongW(hwnd, GWL_STYLE, next_style);
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        let next_ex = ex & !(WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE);
+        let next_ex =
+            ex & !(WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_TOPMOST);
         SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex);
         SetWindowPos(
             hwnd,
@@ -1679,6 +1704,7 @@ fn apply_omnibox_popup_win32_style(
     const WS_MINIMIZEBOX: i32 = 0x0002_0000;
     const WS_MAXIMIZEBOX: i32 = 0x0001_0000;
     const WS_POPUP: i32 = i32::MIN;
+    const WS_EX_TOPMOST: i32 = 0x0000_0008;
     const WS_EX_WINDOWEDGE: i32 = 0x0000_0100;
     const WS_EX_DLGMODALFRAME: i32 = 0x0000_0001;
     const WS_EX_CLIENTEDGE: i32 = 0x0000_0200;
@@ -1703,7 +1729,8 @@ fn apply_omnibox_popup_win32_style(
             | WS_POPUP;
         SetWindowLongW(hwnd, GWL_STYLE, next_style);
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        let next_ex = (ex & !(WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE))
+        let next_ex = (ex
+            & !(WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_TOPMOST))
             | WS_EX_TOOLWINDOW
             | WS_EX_NOACTIVATE;
         SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex);
@@ -1746,6 +1773,29 @@ fn apply_omnibox_popup_win32_style(
     _h: i32,
     _is_light: bool,
 ) {
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn is_browser_window_active(window: &Window) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetAncestor(hwnd: isize, ga_flags: u32) -> isize;
+    }
+    const GA_ROOTOWNER: u32 = 3;
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == 0 {
+            return false;
+        }
+        let hwnd = window.hwnd();
+        fg == hwnd || GetAncestor(fg, GA_ROOTOWNER) == hwnd
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn is_browser_window_active(window: &Window) -> bool {
+    window.is_focused()
 }
 
 #[cfg(target_os = "windows")]
