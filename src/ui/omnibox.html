@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Rustplorer Omnibox</title>
+  <link rel="stylesheet" href="theme.css" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #222226;
+      --bg-hover: rgba(255, 255, 255, 0.07);
+      --bg-selected: rgba(76, 139, 245, 0.16);
+      --border: rgba(255, 255, 255, 0.08);
+      --border-shell: rgba(255, 255, 255, 0.14);
+      --fg: #ececef;
+      --fg-muted: #8b8b96;
+      --scroll-thumb: rgba(255, 255, 255, 0.18);
+      --accent: var(--rp-accent, #4c8bf5);
+      --ac-open-fg: #34d399;
+      --ac-bm-fg: #fbbf24;
+      --badge-bg: rgba(255, 255, 255, 0.06);
+    }
+    :root.theme-light, body.theme-light {
+      color-scheme: light;
+      --bg: #ffffff;
+      --bg-hover: rgba(0, 0, 0, 0.045);
+      --bg-selected: rgba(37, 99, 235, 0.11);
+      --border: rgba(0, 0, 0, 0.08);
+      --border-shell: rgba(0, 0, 0, 0.15);
+      --fg: #18181b;
+      --fg-muted: #71717a;
+      --scroll-thumb: rgba(0, 0, 0, 0.2);
+      --accent: var(--rp-accent, #2563eb);
+      --ac-open-fg: #059669;
+      --ac-bm-fg: #d97706;
+      --badge-bg: rgba(0, 0, 0, 0.05);
+    }
+    @media (prefers-color-scheme: light) {
+      :root.theme-system, body.theme-system {
+        color-scheme: light;
+        --bg: #ffffff;
+        --bg-hover: rgba(0, 0, 0, 0.045);
+        --bg-selected: rgba(37, 99, 235, 0.11);
+        --border: rgba(0, 0, 0, 0.08);
+        --border-shell: rgba(0, 0, 0, 0.15);
+        --fg: #18181b;
+        --fg-muted: #71717a;
+        --scroll-thumb: rgba(0, 0, 0, 0.2);
+        --accent: var(--rp-accent, #2563eb);
+        --ac-open-fg: #059669;
+        --ac-bm-fg: #d97706;
+        --badge-bg: rgba(0, 0, 0, 0.05);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow-x: hidden;
+      overflow-y: auto;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      font-size: 13px;
+      user-select: none;
+      scrollbar-width: thin;
+      scrollbar-color: var(--scroll-thumb) transparent;
+    }
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 99px; }
+    .ac-shell {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 6px;
+      min-height: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border-shell);
+    }
+    .ac-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      height: 40px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.08s ease;
+    }
+    .ac-item:hover {
+      background: var(--bg-hover);
+    }
+    .ac-item.selected {
+      background: var(--bg-selected);
+      box-shadow: inset 2.5px 0 0 var(--accent);
+    }
+    .ac-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: var(--badge-bg);
+      color: var(--fg-muted);
+      flex-shrink: 0;
+    }
+    .ac-icon.kind-open_tab { color: var(--ac-open-fg); }
+    .ac-icon.kind-bookmark { color: var(--ac-bm-fg); }
+    .ac-icon.kind-search,
+    .ac-icon.kind-search_shortcut { color: var(--accent); }
+    .ac-text {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+    .ac-title {
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex-shrink: 1;
+    }
+    .ac-sub {
+      font-size: 11.5px;
+      color: var(--fg-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex: 1;
+    }
+    .ac-badge {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--fg-muted);
+      background: var(--badge-bg);
+      padding: 2px 6px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    .ac-item.kind-open_tab .ac-badge { color: var(--ac-open-fg); }
+  </style>
+</head>
+<body>
+  <div class="ac-shell" id="ac-list" role="listbox"></div>
+  <script>
+    (() => {
+      const m = getComputedStyle(document.documentElement)
+        .getPropertyValue("--rp-theme-mode")
+        .trim()
+        .replace(/['"]/g, "");
+      if (m === "light") {
+        document.documentElement.classList.add("theme-light");
+        document.body.classList.add("theme-light");
+      } else if (m === "system") {
+        document.documentElement.classList.add("theme-system");
+        document.body.classList.add("theme-system");
+      }
+
+      const ICONS = {
+        open_tab: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="m14 15 3 2-3 2"/></svg>',
+        bookmark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+        history: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>',
+        top_domain: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18"/><path d="M12 3a13.5 13.5 0 0 0 0 18"/></svg>',
+        search_shortcut: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>',
+        search: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>'
+      };
+
+      const BADGES = {
+        open_tab: "Switch to tab",
+        bookmark: "Bookmark",
+        history: "History",
+        search_shortcut: "Shortcut"
+      };
+
+      function postPick(item, newTab, active) {
+        if (!window.ipc || !window.ipc.postMessage) return;
+        window.ipc.postMessage(JSON.stringify({
+          cmd: "omnibox_pick",
+          url: item.url || "",
+          tab_id: item.tab_id || null,
+          kind: item.kind || "search",
+          new_tab: !!newTab,
+          active: !!active
+        }));
+      }
+
+      const listEl = document.getElementById("ac-list");
+
+      window.__rpRenderAc = function(items, selectedIdx) {
+        if (!listEl) return;
+        listEl.textContent = "";
+        const arr = Array.isArray(items) ? items : [];
+        const sel = typeof selectedIdx === "number" ? selectedIdx : -1;
+
+        for (let i = 0; i < arr.length; i++) {
+          const item = arr[i];
+          const kind = item.kind || "search";
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "ac-item kind-" + kind + (i === sel ? " selected" : "");
+          btn.setAttribute("role", "option");
+          btn.setAttribute("aria-selected", i === sel ? "true" : "false");
+
+          const iconWrap = document.createElement("span");
+          iconWrap.className = "ac-icon kind-" + kind;
+          iconWrap.innerHTML = ICONS[kind] || ICONS.search;
+
+          const textWrap = document.createElement("span");
+          textWrap.className = "ac-text";
+
+          const titleEl = document.createElement("span");
+          titleEl.className = "ac-title";
+          titleEl.textContent = item.title || item.url || "";
+
+          const subEl = document.createElement("span");
+          subEl.className = "ac-sub";
+          subEl.textContent = item.subtitle || item.url || "";
+
+          textWrap.appendChild(titleEl);
+          if (subEl.textContent && subEl.textContent !== titleEl.textContent) {
+            textWrap.appendChild(subEl);
+          }
+
+          btn.appendChild(iconWrap);
+          btn.appendChild(textWrap);
+
+          const badgeText = BADGES[kind];
+          if (badgeText) {
+            const badge = document.createElement("span");
+            badge.className = "ac-badge";
+            badge.textContent = badgeText;
+            btn.appendChild(badge);
+          }
+
+          btn.addEventListener("mousedown", (e) => {
+            if (e.button === 1) e.preventDefault();
+          });
+          btn.addEventListener("click", (e) => {
+            if (e.button === 0) {
+              postPick(item, false, true);
+            }
+          });
+          btn.addEventListener("auxclick", (e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              postPick(item, true, !!e.shiftKey);
+            }
+          });
+
+          listEl.appendChild(btn);
+          if (i === sel) {
+            btn.scrollIntoView({ block: "nearest" });
+          }
+        }
+      };
+
+      if (window.__RP_PENDING_AC) {
+        window.__rpRenderAc(window.__RP_PENDING_AC.items, window.__RP_PENDING_AC.selected);
+      }
+    })();
+  </script>
+</body>
+</html>

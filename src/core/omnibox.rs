@@ -239,18 +239,71 @@ fn is_localhost_or_ip(input: &str) -> bool {
     host.parse::<IpAddr>().is_ok()
 }
 
+const ABOUT_PAGES: &[(&str, &str, &str)] = &[
+    (
+        "about:settings",
+        "Settings",
+        "preferences config options appearance search",
+    ),
+    (
+        "about:addons",
+        "Add-ons & Extensions",
+        "extensions plugins themes xpi",
+    ),
+    (
+        "about:privacy",
+        "Privacy & Security",
+        "adblock trackers doh fingerprint https",
+    ),
+    ("about:history", "History", "browsing history visited"),
+    ("about:bookmarks", "Bookmarks", "saved favorites"),
+    ("about:downloads", "Downloads", "files downloaded"),
+    ("about:newtab", "New Tab", "home start page"),
+];
+
+const NON_DOMAIN_EXTENSIONS: &[&str] = &[
+    "rs", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "pyw", "rb", "go", "java", "kt", "kts",
+    "c", "h", "cpp", "hpp", "cc", "cxx", "cs", "swift", "php", "lua", "pl", "sh", "bash", "zsh",
+    "ps1", "bat", "cmd", "html", "htm", "css", "scss", "sass", "less", "xml", "svg", "json",
+    "jsonc", "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "lock", "md", "markdown", "txt",
+    "rst", "csv", "tsv", "log", "sql", "zip", "tar", "gz", "bz2", "xz", "7z", "rar", "xpi", "crx",
+    "exe", "msi", "dll", "so", "dylib", "bin", "iso", "img", "dmg", "deb", "rpm", "apk", "png",
+    "jpg", "jpeg", "gif", "webp", "ico", "bmp", "mp3", "mp4", "mkv", "avi", "mov", "wav", "flac",
+    "ogg", "webm", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "wasm", "map", "vue",
+    "svelte", "astro", "prisma", "graphql", "gql", "proto",
+];
+
 fn looks_like_domain(input: &str) -> bool {
+    let has_slash = input.contains('/');
     let host_part = input.split('/').next().unwrap_or(input);
     let host = host_part.split(':').next().unwrap_or(host_part);
-    if host.starts_with('.') || host.ends_with('.') || !host.contains('.') {
+    if host.starts_with('.') || host.ends_with('.') || !host.contains('.') || host.contains("..") {
+        return false;
+    }
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
         return false;
     }
     let last_label = host.rsplit('.').next().unwrap_or("");
-    if last_label.len() < 2 || !last_label.chars().all(|c| c.is_ascii_alphanumeric()) {
+    if last_label.len() < 2
+        || !last_label.chars().all(|c| c.is_ascii_alphanumeric())
+        || last_label.chars().all(|c| c.is_ascii_digit())
+    {
         return false;
     }
-    host.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    let host_lower = host.to_ascii_lowercase();
+    let is_known_top = TOP_DOMAINS
+        .iter()
+        .any(|(d, _)| d.eq_ignore_ascii_case(&host_lower));
+    if !has_slash && !host_lower.starts_with("www.") && !is_known_top {
+        let ext_lower = last_label.to_ascii_lowercase();
+        if NON_DOMAIN_EXTENSIONS.contains(&ext_lower.as_str()) {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn encode_query(input: &str) -> String {
@@ -363,6 +416,10 @@ pub fn autocomplete(
     }
 
     let q_lower = trimmed.to_lowercase();
+    let is_short_query = q_lower.chars().count() <= 3;
+    // Substring/prefix/exact matches score >= 400; subsequence-only matches for len <= 3 score <= 336.
+    let min_score = if is_short_query { 400 } else { 0 };
+    let mut has_exact_or_prefix_nav = false;
     let mut scratch = String::with_capacity(128);
 
     // Search engine shortcut hint if typing `@...`
@@ -383,6 +440,25 @@ pub fn autocomplete(
         }
     }
 
+    // 0. Internal about:* pages
+    let about_prefix = q_lower.starts_with("about");
+    for (about_url, label, keywords) in ABOUT_PAGES {
+        let s_url = fuzzy_score_prelowered(&q_lower, about_url, &mut scratch).unwrap_or(-1);
+        let s_label = fuzzy_score_prelowered(&q_lower, label, &mut scratch).unwrap_or(-1);
+        let s_kw = fuzzy_score_prelowered(&q_lower, keywords, &mut scratch).unwrap_or(-1);
+        let best = s_url.max(s_label).max(s_kw);
+        if best >= min_score || (about_prefix && best >= 0) {
+            items.push(AutocompleteItem {
+                kind: AutocompleteKind::TopDomain,
+                title: (*label).to_string(),
+                subtitle: (*about_url).to_string(),
+                url: (*about_url).to_string(),
+                tab_id: None,
+                score: best + if about_prefix { 300 } else { 140 },
+            });
+        }
+    }
+
     // 1. Open Tabs (Switch to tab)
     for tab in open_tabs {
         if tab.url == "about:newtab" {
@@ -391,7 +467,10 @@ pub fn autocomplete(
         let title_score = fuzzy_score_prelowered(&q_lower, &tab.title, &mut scratch).unwrap_or(-1);
         let url_score = fuzzy_score_prelowered(&q_lower, &tab.url, &mut scratch).unwrap_or(-1);
         let best = title_score.max(url_score);
-        if best >= 0 {
+        if best >= min_score {
+            if best >= 650 {
+                has_exact_or_prefix_nav = true;
+            }
             items.push(AutocompleteItem {
                 kind: AutocompleteKind::OpenTab,
                 title: tab.title.clone(),
@@ -409,7 +488,10 @@ pub fn autocomplete(
         let s_url = fuzzy_score_prelowered(&q_lower, &bm.url, &mut scratch).unwrap_or(-1);
         let s_tags = fuzzy_score_prelowered(&q_lower, &bm.tags, &mut scratch).unwrap_or(-1);
         let best = s_title.max(s_url).max(s_tags);
-        if best >= 0 {
+        if best >= min_score {
+            if best >= 650 {
+                has_exact_or_prefix_nav = true;
+            }
             items.push(AutocompleteItem {
                 kind: AutocompleteKind::Bookmark,
                 title: bm.title.clone(),
@@ -426,7 +508,7 @@ pub fn autocomplete(
         let s_title = fuzzy_score_prelowered(&q_lower, &h.title, &mut scratch).unwrap_or(-1);
         let s_url = fuzzy_score_prelowered(&q_lower, &h.url, &mut scratch).unwrap_or(-1);
         let best = s_title.max(s_url);
-        if best >= 0 {
+        if best >= min_score {
             let frecency = (h.visit_count * 12).min(180);
             items.push(AutocompleteItem {
                 kind: AutocompleteKind::History,
@@ -441,9 +523,10 @@ pub fn autocomplete(
 
     // 4. Top Domains
     for (domain, label) in TOP_DOMAINS {
-        if let Some(s) = fuzzy_score_prelowered(&q_lower, domain, &mut scratch)
-            .or_else(|| fuzzy_score_prelowered(&q_lower, label, &mut scratch))
-        {
+        let s_dom = fuzzy_score_prelowered(&q_lower, domain, &mut scratch).unwrap_or(-1);
+        let s_lbl = fuzzy_score_prelowered(&q_lower, label, &mut scratch).unwrap_or(-1);
+        let best = s_dom.max(s_lbl);
+        if best >= min_score {
             let url = format!("https://{domain}");
             items.push(AutocompleteItem {
                 kind: AutocompleteKind::TopDomain,
@@ -451,7 +534,7 @@ pub fn autocomplete(
                 subtitle: url.clone(),
                 url,
                 tab_id: None,
-                score: s + 40,
+                score: best + 40,
             });
         }
     }
@@ -478,14 +561,28 @@ pub fn autocomplete(
             query: q,
             url,
         } => {
-            deduped.push(AutocompleteItem {
-                kind: AutocompleteKind::Search,
-                title: format!("Search {engine_name} for \"{q}\""),
-                subtitle: url.clone(),
-                url,
-                tab_id: None,
-                score: 10,
-            });
+            if has_exact_or_prefix_nav {
+                deduped.push(AutocompleteItem {
+                    kind: AutocompleteKind::Search,
+                    title: format!("Search {engine_name} for \"{q}\""),
+                    subtitle: url.clone(),
+                    url,
+                    tab_id: None,
+                    score: 10,
+                });
+            } else {
+                deduped.insert(
+                    0,
+                    AutocompleteItem {
+                        kind: AutocompleteKind::Search,
+                        title: format!("Search {engine_name} for \"{q}\""),
+                        subtitle: url.clone(),
+                        url,
+                        tab_id: None,
+                        score: 2000,
+                    },
+                );
+            }
         }
         OmniboxResolution::Url { url, .. } => {
             if !deduped.iter().any(|i| i.url == url) {
@@ -503,17 +600,19 @@ pub fn autocomplete(
             }
         }
         OmniboxResolution::InternalAbout { about_url } => {
-            deduped.insert(
-                0,
-                AutocompleteItem {
-                    kind: AutocompleteKind::TopDomain,
-                    title: format!("Open {about_url}"),
-                    subtitle: about_url.clone(),
-                    url: about_url,
-                    tab_id: None,
-                    score: 2000,
-                },
-            );
+            if !deduped.iter().any(|i| i.url == about_url) {
+                deduped.insert(
+                    0,
+                    AutocompleteItem {
+                        kind: AutocompleteKind::TopDomain,
+                        title: format!("Open {about_url}"),
+                        subtitle: about_url.clone(),
+                        url: about_url,
+                        tab_id: None,
+                        score: 2000,
+                    },
+                );
+            }
         }
     }
 

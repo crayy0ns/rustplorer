@@ -388,6 +388,102 @@ pub fn build_popup_webview(
         .map_err(|e| BrowserError::WebView(e.to_string()))
 }
 
+/// Builds a native root WebView for the non-focus-stealing floating omnibox autocomplete popup.
+#[allow(clippy::too_many_arguments)]
+pub fn build_omnibox_popup_webview(
+    popup_window: &Window,
+    parent_window_id: WindowId,
+    is_light_theme: bool,
+    ctx_pool: &mut ContextPool,
+    config: &Arc<RwLock<AppConfig>>,
+    user_chrome_css: &Arc<String>,
+    proxy: EventLoopProxy<AppEvent>,
+) -> Result<WebView> {
+    let ext_dir = ctx_pool.extensions_dir.clone();
+    let ctx = ctx_pool.context_for_group(None, false);
+    let bg = if is_light_theme {
+        (255, 255, 255, 255)
+    } else {
+        (34, 34, 38, 255)
+    };
+    let builder = prepare_chrome_builder(
+        ctx,
+        parent_window_id,
+        "rustplorer://chrome/omnibox.html",
+        None,
+        config,
+        user_chrome_css,
+        ext_dir,
+        proxy,
+    )
+    .with_background_color(bg);
+    builder
+        .build(popup_window)
+        .map_err(|e| BrowserError::WebView(e.to_string()))
+}
+
+/// Builds a native root WebView for an extension browser-action popup window,
+/// routing IPC messages through `AppEvent::ContentIpc` instead of `ChromeIpc`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_ext_popup_webview(
+    popup_window: &Window,
+    parent_window_id: WindowId,
+    ext_id: &str,
+    url: &str,
+    init_script: Option<String>,
+    is_light_theme: bool,
+    ctx_pool: &mut ContextPool,
+    config: &Arc<RwLock<AppConfig>>,
+    user_chrome_css: &Arc<String>,
+    proxy: EventLoopProxy<AppEvent>,
+) -> Result<WebView> {
+    let ext_dir = ctx_pool.extensions_dir.clone();
+    let ctx = ctx_pool.context_for_group(None, false);
+    let bg = if is_light_theme {
+        (246, 247, 249, 255)
+    } else {
+        (24, 24, 27, 255)
+    };
+    let popup_id = popup_window.id();
+    let proxy_load = proxy.clone();
+    let proxy_ipc = proxy.clone();
+    let tab_id = format!("ext-popup:{ext_id}");
+    let url_clone = url.to_string();
+    let mut builder = prepare_chrome_builder(
+        ctx,
+        parent_window_id,
+        url,
+        None,
+        config,
+        user_chrome_css,
+        ext_dir,
+        proxy,
+    )
+    .with_background_color(bg)
+    .with_ipc_handler(move |req| {
+        let _ = proxy_ipc.send_event(AppEvent::ContentIpc {
+            window_id: parent_window_id,
+            tab_id: tab_id.clone(),
+            origin_url: url_clone.clone(),
+            raw: req.body().clone(),
+        });
+    })
+    .with_on_page_load_handler(move |event, _url| {
+        if matches!(event, wry::PageLoadEvent::Finished) {
+            let _ = proxy_load.send_event(AppEvent::PopupReady {
+                window_id: parent_window_id,
+                popup_window_id: popup_id,
+            });
+        }
+    });
+    if let Some(script) = init_script {
+        builder = builder.with_initialization_script(&script);
+    }
+    builder
+        .build(popup_window)
+        .map_err(|e| BrowserError::WebView(e.to_string()))
+}
+
 /// Builds a content tab WebView inside `window` using the container's `WebContext`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_tab_webview(
@@ -407,6 +503,48 @@ pub fn build_tab_webview(
     shortcut_map: Arc<RwLock<ShortcutMap>>,
     dismiss_overlay: Arc<AtomicBool>,
     proxy: EventLoopProxy<AppEvent>,
+) -> Result<WebView> {
+    build_tab_webview_with_init(
+        window,
+        window_id,
+        tab_id,
+        initial_url,
+        group_id,
+        is_private,
+        is_muted,
+        bounds,
+        visible,
+        ctx_pool,
+        config,
+        nav_policy,
+        user_content_css,
+        shortcut_map,
+        dismiss_overlay,
+        proxy,
+        None,
+    )
+}
+
+/// Builds a content tab WebView inside `window` with an optional extra initialization script.
+#[allow(clippy::too_many_arguments)]
+pub fn build_tab_webview_with_init(
+    window: &Window,
+    window_id: WindowId,
+    tab_id: &TabId,
+    initial_url: &str,
+    group_id: Option<&str>,
+    is_private: bool,
+    is_muted: bool,
+    bounds: Rect,
+    visible: bool,
+    ctx_pool: &mut ContextPool,
+    config: Arc<RwLock<AppConfig>>,
+    nav_policy: Arc<RwLock<NavPolicy>>,
+    user_content_css: &str,
+    shortcut_map: Arc<RwLock<ShortcutMap>>,
+    dismiss_overlay: Arc<AtomicBool>,
+    proxy: EventLoopProxy<AppEvent>,
+    extra_init_script: Option<&str>,
 ) -> Result<WebView> {
     let resolved_url = resolve_about_to_protocol(initial_url);
     let is_light = {
@@ -469,7 +607,13 @@ pub fn build_tab_webview(
         }
     }
 
-    let init_script = build_init_script(tab_id, is_muted, &nav_policy, &config, user_content_css);
+    let mut init_script = build_init_script(tab_id, is_muted, &nav_policy, &config, user_content_css);
+    if let Some(extra) = extra_init_script {
+        if !extra.is_empty() {
+            init_script.push('\n');
+            init_script.push_str(extra);
+        }
+    }
 
     let mut builder = WebViewBuilder::with_web_context(ctx)
         .with_bounds(bounds)
