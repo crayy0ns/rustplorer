@@ -163,6 +163,20 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Builds the platform-appropriate URL for an extension asset (`http://rustplorer.ext/<id>/<rel>` on Windows,
+/// `rustplorer://ext/<id>/<rel>` on other platforms).
+pub fn extension_asset_url(ext_id: &str, rel_path: &str) -> String {
+    let clean_rel = rel_path.trim_start_matches('/');
+    #[cfg(target_os = "windows")]
+    {
+        format!("http://rustplorer.ext/{ext_id}/{clean_rel}")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("rustplorer://ext/{ext_id}/{clean_rel}")
+    }
+}
+
 /// Serves `rustplorer://ext/<ext_id>/<rel_path>` strictly canonicalized inside `<extensions_dir>/<ext_id>`.
 pub fn serve_extension_asset(
     extensions_dir: &Path,

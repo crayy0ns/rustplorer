@@ -85,6 +85,27 @@ pub enum ChromeCommand {
     OmniboxQuery {
         query: String,
     },
+    UpdateOmniboxPopup {
+        x: f64,
+        y: f64,
+        width: f64,
+        #[serde(default)]
+        items: Vec<AutocompleteItem>,
+        #[serde(default)]
+        selected: i32,
+    },
+    CloseOmniboxPopup,
+    OmniboxPick {
+        url: String,
+        #[serde(default)]
+        tab_id: Option<String>,
+        #[serde(default)]
+        kind: String,
+        #[serde(default)]
+        new_tab: bool,
+        #[serde(default = "default_true")]
+        active: bool,
+    },
 
     // Privacy & Security
     ToggleSiteShield {
@@ -392,6 +413,22 @@ pub fn is_internal_about_origin(origin_url: &str, tab_url: &str) -> bool {
     orig_low.starts_with("rustplorer://about/")
         || orig_low.starts_with("http://rustplorer.about/")
         || orig_low.starts_with("https://rustplorer.about/")
+}
+
+/// Returns true when the IPC message originates from an extension popup or extension page.
+pub fn is_extension_origin(origin_url: &str, tab_url: &str) -> bool {
+    let check = |s: &str| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+            return false;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        low.starts_with("ext-popup:")
+            || low.starts_with("rustplorer://ext/")
+            || low.starts_with("http://rustplorer.ext/")
+            || low.starts_with("https://rustplorer.ext/")
+    };
+    check(origin_url) || check(tab_url)
 }
 
 /// Returns true when the given hostname targets the custom `rustplorer.*` WebView2 host namespace.

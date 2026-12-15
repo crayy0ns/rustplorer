@@ -8,7 +8,7 @@ use crate::browser::download_manager::{
     merge_download_records, open_downloaded_file, show_downloaded_in_folder, DownloadManager,
 };
 use crate::browser::events::AppEvent;
-use crate::browser::protocol::protocol_to_display_about;
+use crate::browser::protocol::{extension_asset_url, protocol_to_display_about};
 use crate::browser::webview_host::{locked_startup_engine_flags, ContextPool, NavPolicy};
 use crate::browser::window::BrowserWindow;
 use crate::config::paths::AppPaths;
@@ -32,8 +32,8 @@ use crate::core::tabs::sanitize_favicon;
 use crate::error::Result;
 use crate::ipc::internal_pages::handle_internal_command;
 use crate::ipc::{
-    is_addons_tab_url, is_command_allowed_from_content, is_internal_about_origin,
-    is_safe_web_link_url, ChromeCommand, HostEvent,
+    is_addons_tab_url, is_command_allowed_from_content, is_extension_origin,
+    is_internal_about_origin, is_safe_web_link_url, ChromeCommand, HostEvent,
 };
 use crate::storage::bookmarks::Bookmark;
 use crate::storage::history::ClearTimeRange;
@@ -231,7 +231,7 @@ impl BrowserApp {
                 let icon_url = e
                     .icon_path
                     .as_deref()
-                    .map(|p| format!("rustplorer://ext/{}/{}", e.id, p.trim_start_matches('/')));
+                    .map(|p| extension_asset_url(&e.id, p));
                 ExtensionToolbarItem {
                     id: e.id.clone(),
                     name: e.name.clone(),
@@ -249,17 +249,19 @@ impl BrowserApp {
         self.extensions
             .iter()
             .map(|e| {
-                let permissions = serde_json::from_str::<WebExtensionManifest>(&e.manifest_json)
-                    .map(|m| {
-                        let mut perms = m.permissions;
-                        perms.extend(m.host_permissions);
-                        perms
-                    })
-                    .unwrap_or_default();
+                let permissions = serde_json::from_str::<WebExtensionManifest>(
+                    e.manifest_json.trim_start_matches('\u{feff}'),
+                )
+                .map(|m| {
+                    let mut perms = m.permissions;
+                    perms.extend(m.host_permissions);
+                    perms
+                })
+                .unwrap_or_default();
                 let icon_url = e
                     .icon_path
                     .as_deref()
-                    .map(|p| format!("rustplorer://ext/{}/{}", e.id, p.trim_start_matches('/')));
+                    .map(|p| extension_asset_url(&e.id, p));
                 ExtensionInfo {
                     id: e.id.clone(),
                     name: e.name.clone(),
@@ -655,7 +657,18 @@ impl BrowserApp {
                         .map(|t| t.url.clone())
                         .unwrap_or_default();
                     let is_internal = is_internal_about_origin(&origin_url, &tab_url);
-                    if !is_command_allowed_from_content(&cmd, is_internal) {
+                    let is_ext_origin = is_extension_origin(&origin_url, &tab_url)
+                        || tab_id.to_ascii_lowercase().starts_with("ext-popup:");
+                    let allowed_from_ext = is_ext_origin
+                        && matches!(
+                            cmd,
+                            ChromeCommand::OpenExtensionOptions { .. }
+                                | ChromeCommand::ExtStorageSet { .. }
+                                | ChromeCommand::ExtStorageRemove { .. }
+                                | ChromeCommand::ExtStorageClear { .. }
+                                | ChromeCommand::OpenLinkInTab { .. }
+                        );
+                    if !is_command_allowed_from_content(&cmd, is_internal) && !allowed_from_ext {
                         warn!(
                             "Blocked privileged IPC command from content tab {} (origin={}, url={}): {:?}",
                             tab_id, origin_url, tab_url, cmd
@@ -673,7 +686,11 @@ impl BrowserApp {
                             | ChromeCommand::OpenExtensionPopup { .. }
                             | ChromeCommand::OpenExtensionOptions { .. }
                     );
-                    if is_ext_mgmt && !is_addons_tab_url(&tab_url) {
+                    if is_ext_mgmt
+                        && !is_addons_tab_url(&tab_url)
+                        && !(is_ext_origin
+                            && matches!(cmd, ChromeCommand::OpenExtensionOptions { .. }))
+                    {
                         warn!(
                             "Blocked extension management IPC from non-addons tab {} (url={})",
                             tab_id, tab_url
@@ -1258,21 +1275,46 @@ impl BrowserApp {
                             tab_id.as_deref(),
                             &HostEvent::ExtensionsData { extensions: infos },
                         );
+                        let msg = format!("Installed extension: {ext_name}");
                         win.push_host_event(
                             None,
                             &HostEvent::Toast {
-                                message: format!("Installed extension: {ext_name}"),
+                                message: msg.clone(),
                                 kind: "success".into(),
                             },
                         );
+                        if let Some(tid) = tab_id.as_deref() {
+                            win.push_host_event(
+                                Some(tid),
+                                &HostEvent::Toast {
+                                    message: msg,
+                                    kind: "success".into(),
+                                },
+                            );
+                        }
                     }
                 }
                 Err(err) => {
+                    let infos = self.extension_infos();
                     if let Some(win) = self.windows.get(&window_id) {
+                        let msg = format!("Extension install failed: {err}");
+                        if let Some(tid) = tab_id.as_deref() {
+                            win.push_host_event(
+                                Some(tid),
+                                &HostEvent::ExtensionsData { extensions: infos },
+                            );
+                            win.push_host_event(
+                                Some(tid),
+                                &HostEvent::Toast {
+                                    message: msg.clone(),
+                                    kind: "error".into(),
+                                },
+                            );
+                        }
                         win.push_host_event(
                             None,
                             &HostEvent::Toast {
-                                message: format!("Extension install failed: {err}"),
+                                message: msg,
                                 kind: "error".into(),
                             },
                         );
@@ -2084,6 +2126,45 @@ impl BrowserApp {
                     },
                 );
             }
+            ChromeCommand::UpdateOmniboxPopup { .. } | ChromeCommand::CloseOmniboxPopup => {}
+            ChromeCommand::OmniboxPick {
+                url,
+                tab_id,
+                kind,
+                new_tab,
+                active,
+            } => {
+                if kind == "tab" {
+                    if let Some(tid) = tab_id {
+                        self.handle_chrome_command(
+                            window_id,
+                            None,
+                            ChromeCommand::SelectTab { tab_id: tid },
+                            target,
+                        );
+                        return;
+                    }
+                }
+                if new_tab {
+                    self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::NewTab {
+                            url: Some(url),
+                            group_id: None,
+                            active,
+                        },
+                        target,
+                    );
+                } else {
+                    self.handle_chrome_command(
+                        window_id,
+                        None,
+                        ChromeCommand::Navigate { url },
+                        target,
+                    );
+                }
+            }
             ChromeCommand::ToggleSiteShield { host } => {
                 let clean = host.trim().to_ascii_lowercase();
                 if !clean.is_empty() {
@@ -2780,6 +2861,15 @@ impl BrowserApp {
                             ));
                         }
                     }
+                    if let Some(wv) = win.tab_webviews.get(&target_tab_id) {
+                        if let Some(script) = build_extension_injection_script(
+                            &self.extensions,
+                            &self.ext_storage,
+                            &display_url,
+                        ) {
+                            let _ = wv.evaluate_script(&script);
+                        }
+                    }
                 }
                 if let Some((u, t, f)) = record_visit {
                     self.storage.record_history_fire_and_forget(u, t, f);
@@ -3119,26 +3209,30 @@ impl BrowserApp {
                 }
             }
             ChromeCommand::InstallXpiFile => {
-                if let Some(file_path) = rfd::FileDialog::new()
-                    .add_filter("Firefox Extension", &["xpi", "zip"])
-                    .pick_file()
-                {
-                    let res = std::fs::read(&file_path)
-                        .map_err(|e| e.to_string())
-                        .and_then(|bytes| {
-                            install_xpi_bytes(
-                                &bytes,
-                                &self.paths.extensions_dir,
-                                &file_path.to_string_lossy(),
-                            )
+                let ext_dir = self.paths.extensions_dir.clone();
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    if let Some(file_path) = rfd::FileDialog::new()
+                        .add_filter("Firefox Extension", &["xpi", "zip"])
+                        .pick_file()
+                    {
+                        let res = std::fs::read(&file_path)
                             .map_err(|e| e.to_string())
+                            .and_then(|bytes| {
+                                install_xpi_bytes(
+                                    &bytes,
+                                    &ext_dir,
+                                    &file_path.to_string_lossy(),
+                                )
+                                .map_err(|e| e.to_string())
+                            });
+                        let _ = proxy.send_event(AppEvent::XpiInstallDone {
+                            window_id,
+                            tab_id: source_tab_id,
+                            result: Box::new(res),
                         });
-                    let _ = self.proxy.send_event(AppEvent::XpiInstallDone {
-                        window_id,
-                        tab_id: source_tab_id,
-                        result: Box::new(res),
-                    });
-                }
+                    }
+                });
             }
             ChromeCommand::InstallAmoAddon { download_url } => {
                 let client = self.http_client.clone();
@@ -3244,12 +3338,23 @@ impl BrowserApp {
                         let init_script = build_extension_page_init_script(ext, st);
                         let title = ext.name.clone();
                         if let Some(win) = self.windows.get_mut(&window_id) {
+                            let (popup_x, popup_y) = if source_tab_id.is_some() {
+                                let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
+                                let scale = win.window.scale_factor();
+                                let pos = win
+                                    .content_bounds(&cfg)
+                                    .position
+                                    .to_logical::<f64>(scale);
+                                (x + pos.x, y + pos.y)
+                            } else {
+                                (x, y)
+                            };
                             win.open_extension_popup(
                                 &title,
                                 &url,
                                 init_script,
-                                x,
-                                y,
+                                popup_x,
+                                popup_y,
                                 target,
                                 &self.config,
                                 &self.user_chrome_css,

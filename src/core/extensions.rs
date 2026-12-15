@@ -294,7 +294,8 @@ pub fn load_locale_messages(ext_dir: &Path, default_locale: Option<&str>) -> Has
     for locale in candidates {
         let msg_path = ext_dir.join("_locales").join(&locale).join("messages.json");
         if let Ok(raw) = std::fs::read_to_string(&msg_path) {
-            if let Ok(parsed) = serde_json::from_str::<HashMap<String, LocaleMessageEntry>>(&raw) {
+            let clean_raw = raw.trim_start_matches('\u{feff}');
+            if let Ok(parsed) = serde_json::from_str::<HashMap<String, LocaleMessageEntry>>(clean_raw) {
                 return parsed
                     .into_iter()
                     .map(|(k, v)| (k, v.message))
@@ -535,7 +536,8 @@ pub fn install_xpi_bytes(
         let manifest_raw = std::fs::read_to_string(&manifest_path).map_err(|_| {
             BrowserError::InvalidInput("Extension archive missing manifest.json".to_string())
         })?;
-        let manifest: WebExtensionManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
+        let manifest_clean = manifest_raw.trim_start_matches('\u{feff}').to_string();
+        let manifest: WebExtensionManifest = serde_json::from_str(&manifest_clean).map_err(|e| {
             BrowserError::InvalidInput(format!("Invalid manifest.json: {e}"))
         })?;
 
@@ -578,7 +580,7 @@ pub fn install_xpi_bytes(
             enabled: true,
             install_dir: final_dir.to_string_lossy().to_string(),
             source_url: source_url.to_string(),
-            manifest_json: manifest_raw,
+            manifest_json: manifest_clean,
             popup_path,
             options_path,
             icon_path,
@@ -766,6 +768,8 @@ struct AmoVersion {
     version: String,
     #[serde(default)]
     file: Option<AmoFile>,
+    #[serde(default)]
+    files: Vec<AmoFile>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -789,23 +793,9 @@ fn extract_amo_localized(val: &serde_json::Value) -> String {
     String::new()
 }
 
-/// Queries the public Mozilla Add-ons (AMO) v5 search API for Firefox extensions.
-pub async fn search_amo_addons(
-    client: &reqwest::Client,
-    query: &str,
-) -> Result<Vec<AmoAddonResult>> {
-    let mut endpoint = Url::parse("https://addons.mozilla.org/api/v5/addons/search/")?;
-    endpoint
-        .query_pairs_mut()
-        .append_pair("app", "firefox")
-        .append_pair("type", "extension")
-        .append_pair("sort", "users")
-        .append_pair("page_size", "12")
-        .append_pair("q", query.trim());
-
-    let resp = client.get(endpoint).send().await?.error_for_status()?;
-    let body = resp.text().await?;
-    let parsed: AmoSearchResponse = serde_json::from_str(&body)?;
+/// Parses the JSON body returned by the AMO v5 addons search API.
+pub fn parse_amo_search_results(body: &str) -> Result<Vec<AmoAddonResult>> {
+    let parsed: AmoSearchResponse = serde_json::from_str(body)?;
 
     Ok(parsed
         .results
@@ -818,8 +808,11 @@ pub async fn search_amo_addons(
                 .unwrap_or_default();
             let download_url = item
                 .current_version
-                .and_then(|v| v.file)
-                .and_then(|f| f.url)
+                .and_then(|v| {
+                    v.file
+                        .and_then(|f| f.url)
+                        .or_else(|| v.files.into_iter().find_map(|f| f.url))
+                })
                 .filter(|u| is_valid_amo_download_url(u));
             let author = item
                 .authors
@@ -843,6 +836,30 @@ pub async fn search_amo_addons(
         .collect())
 }
 
+/// Queries the public Mozilla Add-ons (AMO) v5 search API for Firefox extensions.
+pub async fn search_amo_addons(
+    client: &reqwest::Client,
+    query: &str,
+) -> Result<Vec<AmoAddonResult>> {
+    let mut endpoint = Url::parse("https://addons.mozilla.org/api/v5/addons/search/")?;
+    endpoint
+        .query_pairs_mut()
+        .append_pair("app", "firefox")
+        .append_pair("type", "extension")
+        .append_pair("sort", "users")
+        .append_pair("page_size", "12")
+        .append_pair("q", query.trim());
+
+    let resp = client
+        .get(endpoint)
+        .header(reqwest::header::USER_AGENT, "Rustplorer/1.0")
+        .send()
+        .await?
+        .error_for_status()?;
+    let body = resp.text().await?;
+    parse_amo_search_results(&body)
+}
+
 /// Downloads an `.xpi` package from AMO after validating the host is `addons.mozilla.org` or `*.mozilla.net`.
 pub async fn download_amo_xpi(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
     if !is_valid_amo_download_url(url) {
@@ -851,7 +868,12 @@ pub async fn download_amo_xpi(client: &reqwest::Client, url: &str) -> Result<Vec
                 .to_string(),
         ));
     }
-    let resp = client.get(url.trim()).send().await?.error_for_status()?;
+    let resp = client
+        .get(url.trim())
+        .header(reqwest::header::USER_AGENT, "Rustplorer/1.0")
+        .send()
+        .await?
+        .error_for_status()?;
     if !is_valid_amo_download_url(resp.url().as_str()) {
         return Err(BrowserError::InvalidInput(
             "AMO download redirected to an untrusted host".to_string(),
@@ -873,26 +895,47 @@ pub async fn download_amo_xpi(client: &reqwest::Client, url: &str) -> Result<Vec
     Ok(bytes.to_vec())
 }
 
+fn to_safe_js_json<T: serde::Serialize + ?Sized>(val: &T, fallback: &str) -> String {
+    serde_json::to_string(val)
+        .unwrap_or_else(|_| fallback.to_string())
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
 /// Builds the isolated `browser` & `chrome` WebExtension API shim script for an extension.
 pub fn build_webextension_shim_js(
     ext: &ExtensionRecord,
     storage_data: &HashMap<String, serde_json::Value>,
     messages: &HashMap<String, String>,
 ) -> String {
-    let ext_id_json = serde_json::to_string(&ext.id).unwrap_or_else(|_| "\"\"".to_string());
-    let manifest_json = if ext.manifest_json.trim().is_empty() {
-        "{}".to_string()
+    let ext_id_json = to_safe_js_json(&ext.id, "\"\"");
+    let ext_base_url = crate::browser::protocol::extension_asset_url(&ext.id, "");
+    let ext_base_url_json = to_safe_js_json(&ext_base_url, "\"\"");
+    let manifest_val: serde_json::Value =
+        serde_json::from_str(ext.manifest_json.trim_start_matches('\u{feff}').trim())
+            .unwrap_or_else(|_| serde_json::json!({}));
+    let manifest_json = to_safe_js_json(&manifest_val, "{}");
+    let storage_json = to_safe_js_json(storage_data, "{}");
+    let messages_json = to_safe_js_json(messages, "{}");
+    let platform_os = if cfg!(target_os = "windows") {
+        "win"
+    } else if cfg!(target_os = "macos") {
+        "mac"
     } else {
-        ext.manifest_json.clone()
+        "linux"
     };
-    let storage_json =
-        serde_json::to_string(storage_data).unwrap_or_else(|_| "{}".to_string());
-    let messages_json =
-        serde_json::to_string(messages).unwrap_or_else(|_| "{}".to_string());
+    let platform_arch = if cfg!(target_arch = "aarch64") {
+        "arm"
+    } else if cfg!(target_arch = "x86") {
+        "x86-32"
+    } else {
+        "x86-64"
+    };
 
     format!(
         r#"
 const __extId = {ext_id_json};
+const __extBaseUrl = {ext_base_url_json};
 const __manifest = {manifest_json};
 const __storage = Object.assign({{}}, {storage_json});
 const __messages = {messages_json};
@@ -914,11 +957,99 @@ function __resolveWithCb(promise, cb) {{
   return promise;
 }}
 
+const __extGetUrl = (p) => __extBaseUrl + String(p || '').replace(/^\/+/, '');
+
+const __localStorage = {{
+  get: (keys, cb) => {{
+    const out = {{}};
+    if (keys == null) {{
+      Object.assign(out, __storage);
+    }} else if (typeof keys === 'string') {{
+      if (Object.prototype.hasOwnProperty.call(__storage, keys)) out[keys] = __storage[keys];
+    }} else if (Array.isArray(keys)) {{
+      for (const k of keys) {{
+        if (Object.prototype.hasOwnProperty.call(__storage, k)) out[k] = __storage[k];
+      }}
+    }} else if (typeof keys === 'object') {{
+      for (const [k, defVal] of Object.entries(keys)) {{
+        out[k] = Object.prototype.hasOwnProperty.call(__storage, k) ? __storage[k] : defVal;
+      }}
+    }}
+    return __resolveWithCb(Promise.resolve(out), cb);
+  }},
+  set: (items, cb) => {{
+    const changes = {{}};
+    if (items && typeof items === 'object') {{
+      for (const [k, v] of Object.entries(items)) {{
+        changes[k] = {{ oldValue: __storage[k], newValue: v }};
+        __storage[k] = v;
+      }}
+      __postCmd({{ cmd: 'ext_storage_set', ext_id: __extId, items }});
+      for (const fn of __storageListeners) {{
+        try {{ fn(changes, 'local'); }} catch (_e) {{}}
+      }}
+    }}
+    return __resolveWithCb(Promise.resolve(), cb);
+  }},
+  remove: (keys, cb) => {{
+    const list = Array.isArray(keys) ? keys : [keys];
+    const changes = {{}};
+    for (const k of list) {{
+      if (typeof k === 'string' && Object.prototype.hasOwnProperty.call(__storage, k)) {{
+        changes[k] = {{ oldValue: __storage[k], newValue: undefined }};
+        delete __storage[k];
+      }}
+    }}
+    __postCmd({{ cmd: 'ext_storage_remove', ext_id: __extId, keys: list.filter((k) => typeof k === 'string') }});
+    for (const fn of __storageListeners) {{
+      try {{ fn(changes, 'local'); }} catch (_e) {{}}
+    }}
+    return __resolveWithCb(Promise.resolve(), cb);
+  }},
+  clear: (cb) => {{
+    for (const k of Object.keys(__storage)) delete __storage[k];
+    __postCmd({{ cmd: 'ext_storage_clear', ext_id: __extId }});
+    return __resolveWithCb(Promise.resolve(), cb);
+  }},
+}};
+
+const __noopEvent = () => ({{
+  addListener: () => {{}},
+  removeListener: () => {{}},
+  hasListener: () => false,
+}});
+
+const __noopAction = {{
+  setBadgeText: (_details, cb) => __resolveWithCb(Promise.resolve(), cb),
+  getBadgeText: (_details, cb) => __resolveWithCb(Promise.resolve(''), cb),
+  setBadgeBackgroundColor: (_details, cb) => __resolveWithCb(Promise.resolve(), cb),
+  setTitle: (_details, cb) => __resolveWithCb(Promise.resolve(), cb),
+  getTitle: (_details, cb) => __resolveWithCb(Promise.resolve(__manifest.name || ''), cb),
+  setIcon: (_details, cb) => __resolveWithCb(Promise.resolve(), cb),
+  setPopup: (_details, cb) => __resolveWithCb(Promise.resolve(), cb),
+  enable: (_tabId, cb) => __resolveWithCb(Promise.resolve(), cb),
+  disable: (_tabId, cb) => __resolveWithCb(Promise.resolve(), cb),
+  onClicked: __noopEvent(),
+}};
+
 const __api = {{
   runtime: {{
     id: __extId,
     getManifest: () => __manifest,
-    getURL: (p) => 'rustplorer://ext/' + encodeURIComponent(__extId) + '/' + String(p || '').replace(/^\/+/, ''),
+    getURL: __extGetUrl,
+    getPlatformInfo: (cb) => __resolveWithCb(Promise.resolve({{ os: '{platform_os}', arch: '{platform_arch}' }}), cb),
+    getBrowserInfo: (cb) => __resolveWithCb(Promise.resolve({{ name: 'Rustplorer', vendor: 'Rustplorer', version: '1.0', buildID: '1' }}), cb),
+    connect: (connectInfo) => ({{
+      name: (connectInfo && typeof connectInfo.name === 'string') ? connectInfo.name : '',
+      disconnect: () => {{}},
+      postMessage: () => {{}},
+      onMessage: __noopEvent(),
+      onDisconnect: __noopEvent(),
+    }}),
+    openOptionsPage: (cb) => {{
+      __postCmd({{ cmd: 'open_extension_options', ext_id: __extId }});
+      return __resolveWithCb(Promise.resolve(), cb);
+    }},
     sendMessage: (msg, cb) => {{
       const p = Promise.resolve(undefined);
       return __resolveWithCb(p, cb);
@@ -930,66 +1061,21 @@ const __api = {{
     }},
     lastError: null,
   }},
+  extension: {{
+    getURL: __extGetUrl,
+    inIncognitoContext: false,
+  }},
   storage: {{
-    local: {{
-      get: (keys, cb) => {{
-        const out = {{}};
-        if (keys == null) {{
-          Object.assign(out, __storage);
-        }} else if (typeof keys === 'string') {{
-          if (Object.prototype.hasOwnProperty.call(__storage, keys)) out[keys] = __storage[keys];
-        }} else if (Array.isArray(keys)) {{
-          for (const k of keys) {{
-            if (Object.prototype.hasOwnProperty.call(__storage, k)) out[k] = __storage[k];
-          }}
-        }} else if (typeof keys === 'object') {{
-          for (const [k, defVal] of Object.entries(keys)) {{
-            out[k] = Object.prototype.hasOwnProperty.call(__storage, k) ? __storage[k] : defVal;
-          }}
-        }}
-        return __resolveWithCb(Promise.resolve(out), cb);
-      }},
-      set: (items, cb) => {{
-        const changes = {{}};
-        if (items && typeof items === 'object') {{
-          for (const [k, v] of Object.entries(items)) {{
-            changes[k] = {{ oldValue: __storage[k], newValue: v }};
-            __storage[k] = v;
-          }}
-          __postCmd({{ cmd: 'ext_storage_set', ext_id: __extId, items }});
-          for (const fn of __storageListeners) {{
-            try {{ fn(changes, 'local'); }} catch (_e) {{}}
-          }}
-        }}
-        return __resolveWithCb(Promise.resolve(), cb);
-      }},
-      remove: (keys, cb) => {{
-        const list = Array.isArray(keys) ? keys : [keys];
-        const changes = {{}};
-        for (const k of list) {{
-          if (typeof k === 'string' && Object.prototype.hasOwnProperty.call(__storage, k)) {{
-            changes[k] = {{ oldValue: __storage[k], newValue: undefined }};
-            delete __storage[k];
-          }}
-        }}
-        __postCmd({{ cmd: 'ext_storage_remove', ext_id: __extId, keys: list.filter((k) => typeof k === 'string') }});
-        for (const fn of __storageListeners) {{
-          try {{ fn(changes, 'local'); }} catch (_e) {{}}
-        }}
-        return __resolveWithCb(Promise.resolve(), cb);
-      }},
-      clear: (cb) => {{
-        for (const k of Object.keys(__storage)) delete __storage[k];
-        __postCmd({{ cmd: 'ext_storage_clear', ext_id: __extId }});
-        return __resolveWithCb(Promise.resolve(), cb);
-      }},
-    }},
+    local: __localStorage,
+    sync: __localStorage,
+    managed: __localStorage,
     onChanged: {{
       addListener: (fn) => {{ if (typeof fn === 'function') __storageListeners.add(fn); }},
       removeListener: (fn) => __storageListeners.delete(fn),
     }},
   }},
   i18n: {{
+    getUILanguage: () => (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US'),
     getMessage: (key, substitutions) => {{
       let msg = __messages[key];
       if (!msg && typeof key === 'string') {{
@@ -1006,10 +1092,36 @@ const __api = {{
       return msg;
     }},
   }},
+  permissions: {{
+    contains: (perms, cb) => {{
+      const declared = new Set([
+        ...(Array.isArray(__manifest.permissions) ? __manifest.permissions : []),
+        ...(Array.isArray(__manifest.host_permissions) ? __manifest.host_permissions : []),
+      ]);
+      const reqPerms = perms && Array.isArray(perms.permissions) ? perms.permissions : [];
+      const reqOrigins = perms && Array.isArray(perms.origins) ? perms.origins : [];
+      const ok = reqPerms.every((p) => declared.has(p)) && reqOrigins.every((o) => declared.has(o) || declared.has('<all_urls>'));
+      return __resolveWithCb(Promise.resolve(ok), cb);
+    }},
+    getAll: (cb) => {{
+      const permissions = Array.isArray(__manifest.permissions) ? __manifest.permissions : [];
+      const origins = Array.isArray(__manifest.host_permissions) ? __manifest.host_permissions : [];
+      return __resolveWithCb(Promise.resolve({{ permissions, origins }}), cb);
+    }},
+    request: (_perms, cb) => __resolveWithCb(Promise.resolve(false), cb),
+    remove: (_perms, cb) => __resolveWithCb(Promise.resolve(false), cb),
+    onAdded: __noopEvent(),
+    onRemoved: __noopEvent(),
+  }},
   tabs: {{
     query: (_q, cb) => {{
       const tabs = [{{ id: 1, active: true, url: location.href, title: document.title }}];
       return __resolveWithCb(Promise.resolve(tabs), cb);
+    }},
+    getCurrent: (cb) => __resolveWithCb(Promise.resolve({{ id: 1, active: true, url: location.href, title: document.title }}), cb),
+    sendMessage: (_tabId, _msg, _opts, cb) => {{
+      const fn = typeof _opts === 'function' ? _opts : cb;
+      return __resolveWithCb(Promise.resolve(undefined), fn);
     }},
     create: (opts, cb) => {{
       const u = opts && typeof opts.url === 'string' ? opts.url : '';
@@ -1019,6 +1131,8 @@ const __api = {{
       return __resolveWithCb(Promise.resolve({{ id: 2, url: u }}), cb);
     }},
   }},
+  action: __noopAction,
+  browserAction: __noopAction,
 }};
 "#
     )
@@ -1043,7 +1157,9 @@ pub fn build_extension_injection_script(
         if !ext.enabled {
             continue;
         }
-        let Ok(manifest) = serde_json::from_str::<WebExtensionManifest>(&ext.manifest_json) else {
+        let Ok(manifest) = serde_json::from_str::<WebExtensionManifest>(
+            ext.manifest_json.trim_start_matches('\u{feff}'),
+        ) else {
             continue;
         };
         let ext_dir = Path::new(&ext.install_dir);
@@ -1101,8 +1217,9 @@ try {{
         }
 
         let js_body = matched_js.join("\n;\n");
+        let ext_id_guard = to_safe_js_json(&ext.id, "\"\"");
         bundles.push(format!(
-            "(function() {{\n{shim}\nconst browser = __api;\nconst chrome = __api;\n{css_inject}\ntry {{\n{js_body}\n}} catch (err) {{ console.warn('[Rustplorer Ext]', __extId, err); }}\n}})();"
+            "(function() {{\nwindow.__rpExtInjected = window.__rpExtInjected || {{}};\nif (window.__rpExtInjected[{ext_id_guard}] === location.href) return;\nwindow.__rpExtInjected[{ext_id_guard}] = location.href;\n{shim}\nconst browser = __api;\nconst chrome = __api;\n{css_inject}\ntry {{\n{js_body}\n}} catch (err) {{ console.warn('[Rustplorer Ext]', __extId, err); }}\n}})();"
         ));
     }
 
@@ -1119,9 +1236,11 @@ pub fn build_extension_page_init_script(
     storage_data: &HashMap<String, serde_json::Value>,
 ) -> String {
     let ext_dir = Path::new(&ext.install_dir);
-    let default_locale = serde_json::from_str::<WebExtensionManifest>(&ext.manifest_json)
-        .ok()
-        .and_then(|m| m.default_locale);
+    let default_locale = serde_json::from_str::<WebExtensionManifest>(
+        ext.manifest_json.trim_start_matches('\u{feff}'),
+    )
+    .ok()
+    .and_then(|m| m.default_locale);
     let messages = load_locale_messages(ext_dir, default_locale.as_deref());
     let shim = build_webextension_shim_js(ext, storage_data, &messages);
     format!(

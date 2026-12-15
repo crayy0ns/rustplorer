@@ -1632,3 +1632,182 @@ fn test_set_active_wakes_sleeping_tab_and_history_nav_across_about_and_https() {
     assert_eq!(dest4, "about:settings");
     assert!(is_allowed_tab_navigation("rustplorer://about/settings", Some(&dest4)));
 }
+
+#[test]
+fn test_extension_asset_url_platform() {
+    use rustplorer::browser::protocol::extension_asset_url;
+
+    let u = extension_asset_url("my-ext", "/icons/icon48.png");
+    if cfg!(target_os = "windows") {
+        assert_eq!(u, "http://rustplorer.ext/my-ext/icons/icon48.png");
+    } else {
+        assert_eq!(u, "rustplorer://ext/my-ext/icons/icon48.png");
+    }
+}
+
+#[test]
+fn test_extension_bom_u2028_shim_and_storage_sync_alias() {
+    use rustplorer::core::extensions::{
+        build_extension_injection_script, build_webextension_shim_js, install_xpi_bytes,
+        ExtensionRecord,
+    };
+    use std::collections::HashMap;
+    use std::io::Write;
+
+    // 1. Install XPI with UTF-8 BOM in manifest.json and _locales/en/messages.json
+    let tmp = TempDir::new().unwrap();
+    let mut xpi_buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut xpi_buf));
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.json", opts).unwrap();
+        let manifest_with_bom = "\u{feff}{\"manifest_version\":3,\"name\":\"__MSG_extName__\",\"version\":\"1.0.0\",\"default_locale\":\"en\",\"description\":\"Line\u{2028}Sep\u{2029}Test\",\"content_scripts\":[{\"matches\":[\"https://example.com/*\"],\"js\":[\"content.js\"]}]}";
+        zip.write_all(manifest_with_bom.as_bytes()).unwrap();
+
+        zip.start_file("_locales/en/messages.json", opts).unwrap();
+        let messages_with_bom = "\u{feff}{\"extName\":{\"message\":\"BOM Locale Ext\"}}";
+        zip.write_all(messages_with_bom.as_bytes()).unwrap();
+
+        zip.start_file("content.js", opts).unwrap();
+        zip.write_all(b"console.log('hi');").unwrap();
+        zip.finish().unwrap();
+    }
+
+    let rec = install_xpi_bytes(&xpi_buf, tmp.path(), "local.xpi").unwrap();
+    assert_eq!(rec.name, "BOM Locale Ext");
+
+    // 2. Shim escapes U+2028/U+2029 and includes storage.sync/managed aliases + new APIs
+    let shim = build_webextension_shim_js(&rec, &HashMap::new(), &HashMap::new());
+    assert!(!shim.contains('\u{2028}'));
+    assert!(!shim.contains('\u{2029}'));
+    assert!(shim.contains("\\u2028"));
+    assert!(shim.contains("\\u2029"));
+    assert!(shim.contains("sync: __localStorage"));
+    assert!(shim.contains("managed: __localStorage"));
+    assert!(shim.contains("getPlatformInfo"));
+    assert!(shim.contains("getBrowserInfo"));
+    assert!(shim.contains("openOptionsPage"));
+    assert!(shim.contains("getUILanguage"));
+    assert!(shim.contains("browserAction: __noopAction"));
+
+    // 3. Injection script includes per-URL double-injection guard
+    let injected = build_extension_injection_script(
+        &[rec],
+        &HashMap::new(),
+        "https://example.com/page",
+    )
+    .expect("should match https://example.com/page");
+    assert!(injected.contains("window.__rpExtInjected"));
+    assert!(injected.contains("=== location.href"));
+
+    // Also ensure raw ExtensionRecord with BOM + U+2028 in manifest_json works
+    let raw_rec = ExtensionRecord {
+        id: "raw-bom".into(),
+        name: "Raw".into(),
+        version: "1.0".into(),
+        description: String::new(),
+        enabled: true,
+        install_dir: tmp.path().to_string_lossy().to_string(),
+        source_url: String::new(),
+        manifest_json: "\u{feff}{\"name\":\"Raw\u{2028}Name\"}".into(),
+        popup_path: None,
+        options_path: None,
+        icon_path: None,
+        compat_status: "full".into(),
+        compat_notes: String::new(),
+        installed_at: 0,
+    };
+    let raw_shim = build_webextension_shim_js(&raw_rec, &HashMap::new(), &HashMap::new());
+    assert!(!raw_shim.contains('\u{2028}'));
+    assert!(raw_shim.contains("\\u2028"));
+}
+
+#[test]
+fn test_amo_version_files_fallback() {
+    use rustplorer::core::extensions::parse_amo_search_results;
+
+    let json = r#"{
+        "results": [
+            {
+                "guid": "ext1@test",
+                "slug": "ext1",
+                "name": {"en-US": "Ext One"},
+                "summary": "Summary one",
+                "current_version": {
+                    "version": "2.1.0",
+                    "files": [
+                        { "url": "https://addons.mozilla.org/firefox/downloads/file/123/ext1.xpi" }
+                    ]
+                }
+            },
+            {
+                "guid": "ext2@test",
+                "slug": "ext2",
+                "name": "Ext Two",
+                "summary": "Summary two",
+                "current_version": {
+                    "version": "1.0.0",
+                    "file": { "url": "https://addons.mozilla.org/firefox/downloads/file/456/ext2.xpi" },
+                    "files": [
+                        { "url": "https://addons.mozilla.org/firefox/downloads/file/789/ignored.xpi" }
+                    ]
+                }
+            }
+        ]
+    }"#;
+
+    let results = parse_amo_search_results(json).unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(
+        results[0].download_url.as_deref(),
+        Some("https://addons.mozilla.org/firefox/downloads/file/123/ext1.xpi")
+    );
+    assert_eq!(
+        results[1].download_url.as_deref(),
+        Some("https://addons.mozilla.org/firefox/downloads/file/456/ext2.xpi")
+    );
+}
+
+#[test]
+fn test_omnibox_pick_close_popup_ipc_deserialization_and_ext_origin() {
+    use rustplorer::ipc::{is_extension_origin, ChromeCommand};
+
+    let pick_cmd: ChromeCommand = serde_json::from_str(
+        r#"{"cmd":"omnibox_pick","url":"https://example.com","tab_id":"tab-9","kind":"tab","new_tab":false,"active":true}"#,
+    )
+    .unwrap();
+    match pick_cmd {
+        ChromeCommand::OmniboxPick {
+            url,
+            tab_id,
+            kind,
+            new_tab,
+            active,
+        } => {
+            assert_eq!(url, "https://example.com");
+            assert_eq!(tab_id.as_deref(), Some("tab-9"));
+            assert_eq!(kind, "tab");
+            assert!(!new_tab);
+            assert!(active);
+        }
+        other => panic!("Unexpected command: {other:?}"),
+    }
+
+    let close_cmd: ChromeCommand =
+        serde_json::from_str(r#"{"cmd":"close_omnibox_popup"}"#).unwrap();
+    assert!(matches!(close_cmd, ChromeCommand::CloseOmniboxPopup));
+
+    let update_cmd: ChromeCommand = serde_json::from_str(
+        r#"{"cmd":"update_omnibox_popup","x":10.0,"y":40.0,"width":500.0,"items":[],"selected":-1}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        update_cmd,
+        ChromeCommand::UpdateOmniboxPopup { .. }
+    ));
+
+    assert!(is_extension_origin("ext-popup:my-ext", ""));
+    assert!(is_extension_origin("rustplorer://ext/my-ext/popup.html", ""));
+    assert!(is_extension_origin("http://rustplorer.ext/my-ext/options.html", ""));
+    assert!(!is_extension_origin("https://example.com", "https://example.com"));
+}
